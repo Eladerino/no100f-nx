@@ -2,6 +2,8 @@
 #include "staging_map.hpp"
 #include "../gx/shader_info.hpp"
 
+#include <dolphin/gx/GXAurora.h>
+
 #include "clear.hpp"
 #include "motion_effects.hpp"
 #include "bloom.hpp"
@@ -2238,4 +2240,92 @@ const AuroraStats* aurora_get_stats() { return &aurora::gfx::g_stats; }
 void aurora_push_storage_totals(uint64_t* calls, uint64_t* bytes) {
   *calls = aurora::gfx::g_pushStorageCalls.load(std::memory_order_relaxed);
   *bytes = aurora::gfx::g_pushStorageBytes.load(std::memory_order_relaxed);
+}
+
+// --- Decode-thread counters (spec section 3.4) -----------------------------------------------
+// SPM's named substrate (stage_time_add_*, stage_timers_enabled() in gfx/common.*) is absent
+// from this tree: the per-stage timers live in the command processor (StageTimer in
+// command_processor.cpp, totals via AuroraStageTimerTotals), and their print is owned by the
+// runtime's 600-frame window in vi.cpp, not by a stage_time_print_window. So the cp counters
+// live here, in SPM's home, but are sampled and printed through the tree's own substrate:
+// AuroraCpThreadTotals below, and the [cpbatch]/[cpwait]/[cpprobe] lines in vi.cpp's
+// FrameWindow::Log, next to the [gxstage] line. The A/B flight must include `stagetimers` in
+// dk_diag.txt or the counters print nothing.
+namespace aurora::gfx {
+namespace {
+std::atomic<uint64_t> g_cpBatchDecodeNanos{0};
+std::atomic<uint64_t> g_cpBatchSealedWaitNanos{0};
+std::atomic<uint64_t> g_cpBatchBytes{0};
+std::atomic<uint64_t> g_cpWaitNanos[kCpWaitSiteCount]{};
+std::atomic<uint64_t> g_cpSyncCount[kCpWaitSiteCount]{};
+std::atomic<uint64_t> g_cpProbeLiveMismatches{0};
+std::atomic<uint64_t> g_cpProbeLiveBytes{0};
+std::atomic<uint64_t> g_cpProbeDlMismatches{0};
+std::atomic<uint64_t> g_cpProbeDlBytes{0};
+std::atomic<uint64_t> g_cpValveTrips{0};
+} // namespace
+
+bool stage_timers_enabled() noexcept {
+  static const bool on = std::getenv("NO100F_STAGE_TIMERS") != nullptr;
+  return on;
+}
+
+void stage_time_add_cpbatch(std::chrono::nanoseconds decode, std::chrono::nanoseconds sealedWait,
+                            uint64_t bytes) noexcept {
+  if (!stage_timers_enabled()) return;
+  g_cpBatchDecodeNanos.fetch_add(static_cast<uint64_t>(decode.count()), std::memory_order_relaxed);
+  g_cpBatchSealedWaitNanos.fetch_add(static_cast<uint64_t>(sealedWait.count()), std::memory_order_relaxed);
+  g_cpBatchBytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void stage_time_add_cpwait(std::chrono::nanoseconds duration, int site) noexcept {
+  if (!stage_timers_enabled()) return;
+  if (site < 0 || site >= kCpWaitSiteCount) return;
+  g_cpWaitNanos[site].fetch_add(static_cast<uint64_t>(duration.count()), std::memory_order_relaxed);
+}
+
+void stage_time_add_cpsync(int site) noexcept {
+  if (!stage_timers_enabled()) return;
+  if (site < 0 || site >= kCpWaitSiteCount) return;
+  g_cpSyncCount[site].fetch_add(1, std::memory_order_relaxed);
+}
+
+void stage_time_add_array_probe(uint32_t bytes, bool fromDisplayList) noexcept {
+  if (!stage_timers_enabled()) return;
+  if (fromDisplayList) {
+    g_cpProbeDlMismatches.fetch_add(1, std::memory_order_relaxed);
+    g_cpProbeDlBytes.fetch_add(bytes, std::memory_order_relaxed);
+  } else {
+    g_cpProbeLiveMismatches.fetch_add(1, std::memory_order_relaxed);
+    g_cpProbeLiveBytes.fetch_add(bytes, std::memory_order_relaxed);
+  }
+}
+
+void stage_time_add_array_valve_trip() noexcept {
+  if (!stage_timers_enabled()) return;
+  g_cpValveTrips.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace aurora::gfx
+
+// Decode-thread counter totals since start (NO100F_STAGE_TIMERS; all zero while the timers are
+// off): the runtime's [cpbatch]/[cpwait]/[cpprobe] lines. Defined here, with the counters, the
+// way AuroraStageTimerTotals is defined with its counters in command_processor.cpp.
+extern "C" void AuroraCpThreadTotals(AuroraCpThreadStats* out) {
+  static_assert(AURORA_GX_WAIT_SITE_COUNT == aurora::gfx::kCpWaitSiteCount,
+                "AuroraCpThreadStats arrays and the gfx cp counters disagree on the site count");
+  if (out == nullptr) return;
+  *out = AuroraCpThreadStats{};
+  out->cpbatchDecodeNs = aurora::gfx::g_cpBatchDecodeNanos.load(std::memory_order_relaxed);
+  out->cpbatchSealedWaitNs = aurora::gfx::g_cpBatchSealedWaitNanos.load(std::memory_order_relaxed);
+  out->cpbatchBytes = aurora::gfx::g_cpBatchBytes.load(std::memory_order_relaxed);
+  for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+    out->cpwaitNs[i] = aurora::gfx::g_cpWaitNanos[i].load(std::memory_order_relaxed);
+    out->cpsyncCount[i] = aurora::gfx::g_cpSyncCount[i].load(std::memory_order_relaxed);
+  }
+  out->probeLiveMismatches = aurora::gfx::g_cpProbeLiveMismatches.load(std::memory_order_relaxed);
+  out->probeLiveBytes = aurora::gfx::g_cpProbeLiveBytes.load(std::memory_order_relaxed);
+  out->probeDlMismatches = aurora::gfx::g_cpProbeDlMismatches.load(std::memory_order_relaxed);
+  out->probeDlBytes = aurora::gfx::g_cpProbeDlBytes.load(std::memory_order_relaxed);
+  out->valveTrips = aurora::gfx::g_cpValveTrips.load(std::memory_order_relaxed);
 }

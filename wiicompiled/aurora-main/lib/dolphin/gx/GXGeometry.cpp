@@ -282,11 +282,23 @@ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le) {
 
   assert((cpIdx & ~0xF) == 0);
 
+  // Record-time valve (spec section 3.1, trap b): if the guest rewrote this array since its
+  // last publish and the decode thread may already hold draws against its old bytes, wait for
+  // it first, so the new publish lands after those draws. Skipped while a display list is
+  // being recorded: the packet still carries the current generation for the probe, and the
+  // list's bytes are fixed at record time. The trip is counted with the probe counters.
+  if (aurora::gx::fifo::array_publish_moved(data, size) &&
+      aurora::gx::fifo::decode_thread_active() && !aurora::gx::fifo::in_display_list()) {
+    aurora::gfx::stage_time_add_array_valve_trip();
+    aurora::gx::fifo::sync();
+  }
+
   // Write array base
   GX_WRITE_AURORA(GX_LOAD_AURORA_ARRAYBASE | cpIdx);
   GX_WRITE_U64(reinterpret_cast<u64>(data));
   GX_WRITE_U32(size);
   GX_WRITE_U8(le ? 1 : 0);
+  GX_WRITE_U64(aurora::guest_write_generation(data, size));
 
   // Write array stride
   GX_WRITE_CP_REG(CP_REG_ARRAYSTRIDE_ID | cpIdx, stride);

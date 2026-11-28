@@ -2900,6 +2900,24 @@ uint32_t PhaseTimeThreadSnapshot(uint32_t* addrs, uint64_t* nanos, uint64_t* swi
 
 namespace {
 // A snapshot of those totals; frames take differences.
+// FrameSplit's decode-thread counters, subtracted per field like the rest of the split.
+static AuroraCpThreadStats CpStatsDiff(const AuroraCpThreadStats& a, const AuroraCpThreadStats& b) {
+    AuroraCpThreadStats r{};
+    r.cpbatchDecodeNs = a.cpbatchDecodeNs - b.cpbatchDecodeNs;
+    r.cpbatchSealedWaitNs = a.cpbatchSealedWaitNs - b.cpbatchSealedWaitNs;
+    r.cpbatchBytes = a.cpbatchBytes - b.cpbatchBytes;
+    for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+        r.cpwaitNs[i] = a.cpwaitNs[i] - b.cpwaitNs[i];
+        r.cpsyncCount[i] = a.cpsyncCount[i] - b.cpsyncCount[i];
+    }
+    r.probeLiveMismatches = a.probeLiveMismatches - b.probeLiveMismatches;
+    r.probeLiveBytes = a.probeLiveBytes - b.probeLiveBytes;
+    r.probeDlMismatches = a.probeDlMismatches - b.probeDlMismatches;
+    r.probeDlBytes = a.probeDlBytes - b.probeDlBytes;
+    r.valveTrips = a.valveTrips - b.valveTrips;
+    return r;
+}
+
 struct FrameSplit {
     uint64_t idle = 0, gxLock = 0, waitSealed = 0, waitDone = 0, mixJoin = 0, card = 0, cardOpens = 0, overlay = 0,
              texCopies = 0, dispCopies = 0, storageCalls = 0, storageBytes = 0, cacheHits = 0, cacheMisses = 0,
@@ -2910,6 +2928,7 @@ struct FrameSplit {
              pipeBumps = 0, memoHits = 0, memoMisses = 0, tableHits = 0, tableMisses = 0, gxProcess = 0,
              stageAdmit = 0, stageResolve = 0, stageUploads = 0, stageUniform = 0, stageRecord = 0,
              stageBBox = 0, audioDeliv = 0;  // phasetime: cumulative host audio-delivery nanos (audio/audio.cpp)
+    AuroraCpThreadStats cp{};  // decode-thread counters (NO100F_STAGE_TIMERS): sampled by Now(), printed by Log()
     static FrameSplit Now() {
         FrameSplit s;
         GxFifoFastTotals(&s.fastWords, &s.fastMismatches);
@@ -2926,6 +2945,7 @@ struct FrameSplit {
         s.audioDeliv = PhaseTimeAudioDelivNanosTotal();
         AuroraStageTimerTotals(&s.stageAdmit, &s.stageResolve, &s.stageUploads, &s.stageUniform,
                                &s.stageRecord, &s.stageBBox);
+        AuroraCpThreadTotals(&s.cp);
         s.idle = GuestSchedulerIdleNanosTotal();
         s.gxLock = AuroraGxLockNanosTotal();
         uint64_t sealedWaits = 0, doneWaits = 0;
@@ -2982,6 +3002,7 @@ struct FrameSplit {
         r.stageRecord = stageRecord - o.stageRecord;
         r.stageBBox = stageBBox - o.stageBBox;
         r.audioDeliv = audioDeliv - o.audioDeliv;
+        r.cp = CpStatsDiff(cp, o.cp);
         return r;
     }
 };
@@ -3172,6 +3193,46 @@ struct FrameWindow {
                     lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame, procMs, admitMs, resolveMs,
                     uploadsMs, uniformMs, recordMs, bboxMs,
                     procMs - (admitMs + uploadsMs + uniformMs + recordMs + bboxMs));
+        }
+        // Decode-thread split (NO100F_STAGE_TIMERS; nothing prints while the timers are off,
+        // and nothing accumulates while the decode thread is off): cpbatch is what the decode
+        // thread spent decoding, cpwait is what the game thread spent waiting on it, per site.
+        // The A/B read: the gx bucket (13.12 ms) moves from the game thread to cpbatch, and
+        // cpwait is what the move costs back.
+        uint64_t cpWaitTotal = 0, cpSyncTotal = 0;
+        for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+            cpWaitTotal += sum.cp.cpwaitNs[i];
+            cpSyncTotal += sum.cp.cpsyncCount[i];
+        }
+        if (sum.cp.cpbatchDecodeNs + sum.cp.cpbatchSealedWaitNs + cpWaitTotal > 0) {
+            RT_LOGF(RT_TAG_VI,
+                    "[cpbatch] frames %u-%u: per frame decode %.2f ms + sealed wait %.2f ms, %.1f KiB decoded\n",
+                    lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame, sum.cp.cpbatchDecodeNs / ns,
+                    sum.cp.cpbatchSealedWaitNs / ns, sum.cp.cpbatchBytes / (1024.0 * n));
+            RT_LOGF(RT_TAG_VI,
+                    "[cpwait] frames %u-%u: per frame game waits %.2f ms = queue %.2f + endframe %.2f + copydisp %.2f + "
+                    "copytex %.2f + copysetup %.2f + drawdone %.2f + drawsync %.2f + bbox %.2f + other %.2f; syncs %llu\n",
+                    lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame, cpWaitTotal / ns,
+                    sum.cp.cpwaitNs[AURORA_GX_WAIT_QUEUE] / ns, sum.cp.cpwaitNs[AURORA_GX_WAIT_END_FRAME] / ns,
+                    sum.cp.cpwaitNs[AURORA_GX_WAIT_COPY_DISP] / ns, sum.cp.cpwaitNs[AURORA_GX_WAIT_COPY_TEX] / ns,
+                    sum.cp.cpwaitNs[AURORA_GX_WAIT_COPY_SETUP] / ns, sum.cp.cpwaitNs[AURORA_GX_WAIT_DRAW_DONE] / ns,
+                    sum.cp.cpwaitNs[AURORA_GX_WAIT_DRAW_SYNC] / ns, sum.cp.cpwaitNs[AURORA_GX_WAIT_BBOX] / ns,
+                    sum.cp.cpwaitNs[AURORA_GX_WAIT_OTHER] / ns,
+                    static_cast<unsigned long long>(cpSyncTotal));
+        }
+        // Generation probe (spec section 3.4): array publish-vs-upload generation mismatches
+        // found at decode time, and the one-off drains the valve forced. Live-stream trips
+        // drain once at the next hand-off; display-list replays count only.
+        if (sum.cp.probeLiveMismatches + sum.cp.probeDlMismatches + sum.cp.valveTrips > 0) {
+            RT_LOGF(RT_TAG_VI,
+                    "[cpprobe] frames %u-%u: live mismatches %llu (%.1f KiB), display-list mismatches %llu (%.1f KiB), "
+                    "valve trips %llu\n",
+                    lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame,
+                    static_cast<unsigned long long>(sum.cp.probeLiveMismatches),
+                    sum.cp.probeLiveBytes / (1024.0 * n),
+                    static_cast<unsigned long long>(sum.cp.probeDlMismatches),
+                    sum.cp.probeDlBytes / (1024.0 * n),
+                    static_cast<unsigned long long>(sum.cp.valveTrips));
         }
     }
 };

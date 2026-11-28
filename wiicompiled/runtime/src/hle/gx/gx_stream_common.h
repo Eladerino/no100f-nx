@@ -3,6 +3,8 @@
 #include "isa/big_endian.h"
 #include "gx_internal.h"
 
+#include <dolphin/gx/GXAurora.h>
+
 // Shared GX command-stream helpers used verbatim by gx_fifo.cpp, gx_dl.cpp and gx_vertex.cpp
 // instead of forked per-file copies; genuine per-caller differences are explicit parameters here.
 // Header-inline throughout: the shipped clang/llvm-mingw build has no LTO across runtime shards,
@@ -307,6 +309,34 @@ inline bool PackIndexedAttrData(const uint8_t* srcBase, uint32_t stride, uint32_
     return true;
 }
 
+// B1 snapshot (spec section 3.1, trap b): the indexed XF arrays (position/normal matrices,
+// lights) are guest arrays the game rewrites between draws. With the decode thread on, a draw
+// the decode thread has yet to decode must not read the array's next contents, so the span is
+// copied into a small ring at publish time and the ring pointer is published instead. The ring
+// is host memory, untracked by the guest-write hooks, so the generation probe skips it by
+// construction. NSMBW-style wrap rule: if the span does not fit before the end of the ring,
+// sync first (so the decode thread is done with every ring byte in flight), then restart at 0.
+// A span larger than the ring falls back to the live pointer (never expected: spans are a few
+// hundred bytes). Game thread only: the parse loop and the display-list replay both run there.
+inline constexpr size_t kXfSnapshotRingBytes = 64 * 1024;
+inline uint8_t g_xfSnapshotRing[kXfSnapshotRingBytes]{};
+inline size_t g_xfSnapshotCursor = 0;
+
+inline const uint8_t* SnapshotXfArray(const uint8_t* hostPtr, uint32_t span) {
+    if (AuroraGxDecodeThreadActive() == 0 || hostPtr == nullptr || span == 0 ||
+        span > kXfSnapshotRingBytes) {
+        return hostPtr;
+    }
+    if (g_xfSnapshotCursor + span > kXfSnapshotRingBytes) {
+        AuroraGxSync();
+        g_xfSnapshotCursor = 0;
+    }
+    uint8_t* dst = g_xfSnapshotRing + g_xfSnapshotCursor;
+    std::memcpy(dst, hostPtr, span);
+    g_xfSnapshotCursor += span;
+    return dst;
+}
+
 // Binds the guest XF array (position/normal matrices, lights) a GX_LOAD_INDX_*
 // packet indexes into, so aurora can resolve the index itself.
 inline bool ApplyIndexedXfArrayForPacket(uint8_t cmd, uint32_t value) {
@@ -333,7 +363,8 @@ inline bool ApplyIndexedXfArrayForPacket(uint8_t cmd, uint32_t value) {
         return false;
     }
 
-    GXSetArray(static_cast<GXAttr>(attr), hostPtr, span, static_cast<uint8_t>(arr.stride));
+    GXSetArray(static_cast<GXAttr>(attr), SnapshotXfArray(hostPtr, span), span,
+               static_cast<uint8_t>(arr.stride));
     return true;
 }
 

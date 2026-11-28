@@ -9,27 +9,11 @@
 
 static __GXData_struct sSavedGXData;
 
-// process() stops at a draw that no longer fits the staging batch and returns where it stopped; submit the batch and
-// resume there, as fifo::drain does. Ignoring that return dropped the rest of the list (back walls and floors of
-// big map display lists never drew).
-static void process_display_list(const u8* data, u32 nbytes, bool bigEndian) {
-  struct ReplayScope {
-    bool prev = aurora::gx::fifo::g_replayingDisplayList;
-    ReplayScope() { aurora::gx::fifo::g_replayingDisplayList = true; }
-    ~ReplayScope() { aurora::gx::fifo::g_replayingDisplayList = prev; }
-  } replayScope;
-  u32 consumed = 0;
-  bool retried = false;
-  while (consumed < nbytes) {
-    const u32 count = aurora::gx::fifo::process(data + consumed, nbytes - consumed, bigEndian);
-    if (count == 0 && retried)
-      throw aurora::gfx::StagingCapacityError("display list draw does not fit after capacity submission");
-    consumed += count;
-    if (consumed >= nbytes) break;
-    aurora::gfx::split_staging_batch();
-    retried = true;
-  }
-}
+// Display-list decoding lives in the fifo (aurora::gx::fifo::process_display_list), so the
+// decode thread replays a list the same way GXCallDisplayList does: process() stops at a draw
+// that no longer fits the staging batch and returns where it stopped; submit the batch and
+// resume there, as fifo::drain does. Ignoring that return dropped the rest of the list (back
+// walls and floors of big map display lists never drew).
 
 extern "C" {
 bool GXDisplayListIsEmpty() {
@@ -92,9 +76,16 @@ void GXCallDisplayList(const void* data, u32 nbytes) {
     return;
   }
 
+  // With the decode thread on, the list's bytes go into its batch: the caller only lends the
+  // buffer for the call, so they are copied, and the decode thread replays them in order.
+  if (aurora::gx::fifo::decode_thread_active()) {
+    aurora::gx::fifo::queue_display_list(static_cast<const u8*>(data), nbytes, true);
+    return;
+  }
+
   // Decode the display list immediately while its borrowed resources are valid.
   aurora::gx::fifo::drain();
-  process_display_list(static_cast<const u8*>(data), nbytes, true);
+  aurora::gx::fifo::process_display_list(static_cast<const u8*>(data), nbytes, true);
 }
 
 void GXCallDisplayListLE(const void* data, u32 nbytes) {
@@ -108,10 +99,24 @@ void GXCallDisplayListLE(const void* data, u32 nbytes) {
     __GXSendFlushPrim();
   }
 
+  // Nested display-list calls add bytes instead of changing live renderer state. (The big-endian
+  // call has the same branch; without it, queueing below would append the list's bytes to the
+  // recorded FIFO instead of the list being recorded.)
+  if (aurora::gx::fifo::in_display_list()) {
+    aurora::gx::fifo::write_data(data, nbytes);
+    return;
+  }
+
+  // With the decode thread on, the list's bytes go into its batch (see GXCallDisplayList).
+  if (aurora::gx::fifo::decode_thread_active()) {
+    aurora::gx::fifo::queue_display_list(static_cast<const u8*>(data), nbytes, false);
+    return;
+  }
+
   // Decode little-endian lists separately after finishing the normal FIFO work.
   aurora::gx::fifo::drain();
 
   // Process the display list through the command processor (little-endian)
-  process_display_list(static_cast<const u8*>(data), nbytes, false);
+  aurora::gx::fifo::process_display_list(static_cast<const u8*>(data), nbytes, false);
 }
 }

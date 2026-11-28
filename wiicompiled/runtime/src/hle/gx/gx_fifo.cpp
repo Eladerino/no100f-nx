@@ -4,6 +4,8 @@
 #include "isa/big_endian.h"
 #include "recomp_mod_loader.h"
 
+#include <dolphin/gx/GXAurora.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -75,6 +77,12 @@ bool GxFifo_HLE_TakePresentCompletion() {
 // pass delivers it after the waiter links; unarmed it takes the general deque
 // exactly as before.
 extern "C" void No100f_GXEnableBreakPt(uint32_t breakPt) {
+    // The breakpoint fires once the CP has consumed up to the write pointer: with the decode
+    // thread on, wait for it first, or the display-sync advancer queued below runs ahead of
+    // decode. A no-op while the decode thread is off. One sync per frame at most: the
+    // breakpoint fires once per present.
+    const AuroraGxWaitSiteScope waitSite(AURORA_GX_WAIT_DRAW_SYNC);
+    AuroraGxSync();
     (void)breakPt;
     g_gxBreakPtCalls.fetch_add(1, std::memory_order_relaxed);
     constexpr uint32_t kBreakPointCallbackAddr = 0x802712A4u;  // BreakPointCB (r13-0x6FDC)

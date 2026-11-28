@@ -23,4 +23,9 @@ uint32_t process(const uint8_t* data, uint32_t size, bool bigEndian);
 bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
                      uint32_t vertexBytes);
 
+// The body of submit_raw_draw, without its queue branch or drain: runs on the decode thread for
+// a queued raw draw, and on the game thread after the drain when the decode thread is off.
+bool decode_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
+                     uint32_t vertexBytes);
+
 } // namespace aurora::gx::fifo

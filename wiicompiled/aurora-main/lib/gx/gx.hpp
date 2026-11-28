@@ -290,6 +290,11 @@ struct AttrArray {
   u32 uploadedHi = 0;
   uint64_t uploadedEpoch = 0;
   bool uploadedValid = false;
+  // The guest-write generation the last ARRAYBASE publish carried for this array
+  // (aurora::kGuestWriteUntracked for untracked sources). The upload-time probe compares the
+  // current generation against this; excluded from operator== below, since it is a property
+  // of the publish, not of the array's identity.
+  uint64_t publishGeneration = aurora::kGuestWriteUntracked;
 };
 inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
   return lhs.data == rhs.data && lhs.size == rhs.size && lhs.stride == rhs.stride && lhs.le == rhs.le;

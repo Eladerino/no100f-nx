@@ -412,6 +412,10 @@ void wait_for_frame_worker_private(FrameWorkerPhase phase) {
   g_frameWorkerWaits[slot].fetch_add(1, std::memory_order_relaxed);
 }
 
+// The decode thread never services the guest's timing while it waits: only the game thread may,
+// and it does so itself while it waits for the decode thread (see below).
+thread_local bool t_skipFrameWorkerWaitCallback = false;
+
 bool wait_for_frame_worker_private_for(FrameWorkerPhase phase, std::chrono::microseconds timeout) {
   // Each phase's state is published before its flag is set, which keeps the common
   // display-list path out of the worker control mutex.
@@ -436,8 +440,12 @@ bool wait_for_frame_worker_private_for(FrameWorkerPhase phase, std::chrono::micr
   lock.unlock();
   // Both phases service the guest's alarm/retrace pump identically; the
   // producer must keep its own timing alive however long it waits.
-  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
-    callback();
+  // The decode thread's waits inside process() skip this: only the game thread may service the
+  // guest's timing, and it does so itself while it waits for the decode thread.
+  if (!t_skipFrameWorkerWaitCallback) {
+    if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
+      callback();
+    }
   }
   return false;
 }
@@ -1727,6 +1735,7 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
 
 void shutdown() {
   stop_frame_worker();
+  gx::fifo::stop_decode_thread();
 #ifdef AURORA_ENABLE_GX
   stop_presenter();
   g_presentationImagePools = {};
@@ -2243,6 +2252,9 @@ void end_frame_impl(bool pumpEvents, bool drainFifo) {
   SealedFrameContext ctx;
   std::vector<PresentationJob> presentationJobs;
   if (drainFifo) gx::fifo::drain();
+  // The request is read at the end of a frame, when everything recorded has been decoded, so a
+  // frame never mixes the two modes.
+  if (drainFifo) gx::fifo::apply_decode_thread_request();
   {
     std::lock_guard gpuLock(g_rendererGpuMutex);
     seal_frame_locked(sealedFrame, ctx);
@@ -2340,6 +2352,10 @@ void end_frame() {
   // Later FIFO writes belong exclusively to the next frame.
   gx::fifo::drain();
   {
+    const AuroraGxWaitSiteScope waitSite(AURORA_GX_WAIT_END_FRAME);
+    gx::fifo::apply_decode_thread_request();
+  }
+  {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.framePrepared = false;
     g_frameWorker.sealed.store(false, std::memory_order_release);
@@ -2350,6 +2366,20 @@ void end_frame() {
   g_frameWorker.cv.notify_one();
 }
 } // namespace
+
+// Called from the GX decode thread (fifo.cpp), so these live in namespace aurora, not the
+// anonymous namespace above: internal linkage there would leave fifo.o's references undefined.
+void service_frame_worker_wait_callback() {
+  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
+    callback();
+  }
+}
+
+void skip_frame_worker_wait_callback_on_this_thread() { t_skipFrameWorkerWaitCallback = true; }
+
+bool wait_for_frame_worker_sealed_for(std::chrono::microseconds timeout) {
+  return wait_for_frame_worker_private_for(FrameWorkerPhase::Sealed, timeout);
+}
 
 void wait_for_frame_worker() {
   wait_for_frame_worker_private(FrameWorkerPhase::Done);
@@ -2508,6 +2538,9 @@ bool aurora_set_video_capture(AuroraVideoFrameCallback callback, void* user, uin
 }
 bool aurora_flush_efb_copies_to_ram() {
 #ifdef AURORA_ENABLE_GX
+  // The copies below read decoded GX state: with the decode thread on, wait until it has
+  // decoded what sync mode would have by now.
+  aurora::gx::fifo::sync();
   if (!aurora::gfx::efb_ram::has_pending()) {
     return true;
   }
@@ -2544,6 +2577,8 @@ bool aurora_flush_efb_copies_to_ram() {
 }
 bool aurora_flush_efb_copy_to_ram(void* dest) {
 #ifdef AURORA_ENABLE_GX
+  // See aurora_flush_efb_copies_to_ram: the copy reads decoded GX state.
+  aurora::gx::fifo::sync();
   if (dest == nullptr || !aurora::gfx::efb_ram::has_pending(dest)) {
     return false;
   }

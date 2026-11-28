@@ -50,11 +50,17 @@ static atomic_int g_next_core = 1;
 // bgprio (dk_diag.txt): threads marked FW_THREAD_BACKGROUND (pipeline compile/cache writer, dk
 // shader worker, DVD prefetch, stall watchdog, the reaper) drop to kBackgroundPriority, below the
 // game thread and the render threads, so they only run when those wait.
+// cpthread (dk_diag.txt) + cpplace=b: with the GX decode thread on, Arm A (the default) pins
+// it to core 1, so the render threads move to ideal core 2 instead of 1; Arm B (decode mask
+// 1-2, ideal core 1) leaves them at ideal 1. With the decode thread off, the render layout is
+// today's. The decode thread itself is pinned again at its start (lib/gx/fifo.cpp).
 // Both default off (the A/B on hardware picks the default); the main thread is the guest's.
 #define DIAG_PATH "/switch/no100f-nx/UserData/dk_diag.txt"
 #define BACKGROUND_PRIORITY 0x2F
 static atomic_int g_guestcore = -1; // -1 unknown, 0 off, 1 on
 static atomic_int g_bgprio = -1;
+static atomic_int g_cpthread = -1;
+static atomic_int g_cpplace_b = -1;
 
 // One "key", "key=1" or "key=0/off/false" line of dk_diag.txt; the last mention wins.
 static int diag_key(const char* name)
@@ -104,6 +110,36 @@ static int bgprio_enabled(void)
         return cached;
     const int on = diag_key("bgprio");
     atomic_store(&g_bgprio, on);
+    return on;
+}
+
+static int cpthread_enabled(void)
+{
+    int cached = atomic_load(&g_cpthread);
+    if (cached >= 0)
+        return cached;
+    const int on = diag_key("cpthread");
+    atomic_store(&g_cpthread, on);
+    return on;
+}
+
+// cpplace=b (dk_diag.txt) selects the decode thread's Arm B; anything else is Arm A.
+static int cpplace_b(void)
+{
+    int cached = atomic_load(&g_cpplace_b);
+    if (cached >= 0)
+        return cached;
+    int on = 0;
+    FILE* f = fopen(DIAG_PATH, "r");
+    if (f != NULL) {
+        char line[256];
+        while (fgets(line, sizeof line, f) != NULL) {
+            if (strstr(line, "cpplace=b") != NULL)
+                on = 1;
+        }
+        fclose(f);
+    }
+    atomic_store(&g_cpplace_b, on);
     return on;
 }
 
@@ -177,8 +213,12 @@ void fw_switch_thread_mark(int kind)
     static const char* const kNames[] = {"other", "render", "background"};
     if (kind == 1 && guestcore_enabled()) {
         const u32 mask = application_core_mask() & ~1u;
+        // With the decode thread on (Arm A), it owns core 1, so the render threads move to
+        // ideal core 2; Arm B leaves them at ideal 1, sharing cores 1-2 with the decode
+        // thread. With the decode thread off, today's layout is untouched.
+        const int ideal = cpthread_enabled() && !cpplace_b() && (mask & 4u) ? 2 : 1;
         if (mask & 2u)
-            svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, mask);
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);
     }
     if (kind == 2 && bgprio_enabled())
         svcSetThreadPriority(CUR_THREAD_HANDLE, BACKGROUND_PRIORITY);

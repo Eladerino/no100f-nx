@@ -4,6 +4,7 @@
 #include "../internal.hpp"
 #include "../webgpu/gpu.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -229,6 +230,20 @@ struct DrawData;
 } // namespace aurora::gx
 
 namespace aurora::gfx {
+// Decode-thread counters (spec section 3.4). The gate is NO100F_STAGE_TIMERS, read once; while
+// unset every add is one predictable branch on the cached bool, and the totals stay zero. The
+// cpwait/cpsync sites are AuroraGxWaitSite values (dolphin/gx/GXAurora.h), passed as plain ints
+// to keep this header free of the GXAurora include; kCpWaitSiteCount must match
+// AURORA_GX_WAIT_SITE_COUNT (checked by a static_assert in common.cpp).
+inline constexpr int kCpWaitSiteCount = 9;
+bool stage_timers_enabled() noexcept;
+void stage_time_add_cpbatch(std::chrono::nanoseconds decode, std::chrono::nanoseconds sealedWait,
+                            uint64_t bytes) noexcept;
+void stage_time_add_cpwait(std::chrono::nanoseconds duration, int site) noexcept;
+void stage_time_add_cpsync(int site) noexcept;
+void stage_time_add_array_probe(uint32_t bytes, bool fromDisplayList) noexcept;
+void stage_time_add_array_valve_trip() noexcept;
+
 inline constexpr bool UseTextureBuffer = false;
 inline constexpr uint64_t UniformBufferSize = 25165824;  // 24mb
 inline constexpr uint64_t VertexBufferSize = 3145728;    // 3mb

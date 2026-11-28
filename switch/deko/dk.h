@@ -215,6 +215,8 @@ struct Diag {
     bool usedRange = false;   // Aurora uploads only the used index range of each vertex array per draw (sets NO100F_USED_RANGE=1)
     bool s0Probe = false;       // Stage 0 probe: runtime logs display-list and model-cull streams (sets NO100F_S0PROBE=1)
     bool stageTimers = false;   // Aurora per-stage GX timers from build round 1 (sets NO100F_STAGE_TIMERS=1)
+    bool cpThread = false;   // GX decode thread: GX commands decode on a thread of their own (lib/gx/fifo.cpp). DEFAULT OFF: the A/B flight decides whether it ships
+    int cpPlace = 0;         // decode-thread placement arm: 0 = Arm A (decode pinned core 1), 1 = Arm B (decode mask 1-2, ideal core 1)
     bool nativeScene = false;   // native-scene Stage 1: intercept one pinned prop atomic (sets NO100F_NATIVESCENE=1)
     bool dlCensus = false;   // DL census (sets NO100F_DLCENSUS=1)
     int watchdogAt = 0;          // stall watchdog: one extra mark at this uptime in seconds (sets NO100F_WATCHDOG_AT); 0 = off

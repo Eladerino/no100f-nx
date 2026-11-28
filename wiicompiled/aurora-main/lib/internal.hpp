@@ -135,6 +135,15 @@ extern char g_gameName[4];
 void wait_for_frame_worker();
 std::chrono::nanoseconds wait_for_frame_worker_sealed();
 bool wait_for_frame_worker_for(std::chrono::microseconds timeout);
+// SEALED only, with a bounded wait (the GX decode thread's batch head, which gives up when
+// aurora shuts down instead of waiting forever for a frame that will never begin).
+bool wait_for_frame_worker_sealed_for(std::chrono::microseconds timeout);
+// Services the guest's alarm/retrace pump from the game thread while it waits on the decode
+// thread (the frame worker waits do this themselves; the decode thread must never do it).
+void service_frame_worker_wait_callback();
+// Marks this thread as one whose frame-worker waits must not service the guest's timing (the
+// decode thread, set once at its start).
+void skip_frame_worker_wait_callback_on_this_thread();
 std::recursive_mutex& renderer_gpu_mutex() noexcept;
 
 template <typename T>

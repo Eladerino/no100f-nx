@@ -127,6 +127,8 @@ void WriteMappedRenderState(const aurora::gx::MappedRenderState& mapped) {
 } // namespace
 
 void GXSetViewportScissorRenderSafeArea(f32 aspect) {
+  // The render target size is the decoder's.
+  aurora::gx::fifo::sync();
   const auto [targetWidth, targetHeight] = aurora::gfx::get_render_target_size();
   if (targetWidth == 0 || targetHeight == 0 || !std::isfinite(aspect) || aspect <= 0.0f) {
     return;
@@ -174,6 +176,16 @@ void GXSetViewportScissorRenderSafeArea(f32 aspect) {
 
   WriteMappedRenderState(mapped);
 }
+
+void AuroraGxSync() { aurora::gx::fifo::sync(); }
+
+AuroraGxWaitSite AuroraGxBeginWaitSite(AuroraGxWaitSite site) { return aurora::gx::fifo::begin_wait_site(site); }
+
+void AuroraGxEndWaitSite(AuroraGxWaitSite previous) { aurora::gx::fifo::end_wait_site(previous); }
+
+uint32_t AuroraGxDecodeThreadHandle() { return aurora::gx::fifo::decode_thread_handle(); }
+
+int AuroraGxDecodeThreadActive() { return aurora::gx::fifo::decode_thread_active() ? 1 : 0; }
 
 void GXRestoreViewportScissorRender() {
   // Run queued GX draws before leaving the direct layout safe area.

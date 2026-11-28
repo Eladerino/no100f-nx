@@ -1658,7 +1658,17 @@ static void handle_bp(u32 value, bool bigEndian) {
 
 extern "C" void GXApplyBPReg(u8 reg, u32 value) {
   const bool wasDirty = g_gxState.stateDirty;
-  handle_bp((static_cast<u32>(reg) << 24) | (value & 0x00FFFFFFu), true);
+  // With the decode thread on, the write goes into the recorded FIFO at the drain point, so the
+  // decode thread applies it in the order sync mode did: handle_bp applies it straight to
+  // decoder state, ahead of the commands recorded since the last drain, which it decodes only
+  // at the next one. While a display list is being recorded, the write goes straight in as
+  // before: the list's own bytes hold the write, and inserting into the recorded FIFO would
+  // memmove the list's buffer under itself.
+  if (decode_thread_active() && !in_display_list()) {
+    queue_bp_write((static_cast<u32>(reg) << 24) | (value & 0x00FFFFFFu));
+  } else {
+    handle_bp((static_cast<u32>(reg) << 24) | (value & 0x00FFFFFFu), true);
+  }
   if (MergeSuspectsOn()) note_write(0, 0x100 | reg, value & 0x00FFFFFFu, wasDirty);
 }
 
@@ -2163,6 +2173,24 @@ static bool used_range_enabled() noexcept {
     return v != nullptr && v[0] == '1';
   }();
   return enabled;
+}
+
+// Generation probe (spec section 3.4): for each indexed array a draw actually uploads, compare
+// the array's guest-write generation now with the generation its ARRAYBASE publish carried. A
+// mismatch means the guest rewrote the array between publish and upload: the draw uploads
+// self-consistent bytes (the generation is sampled before the copy), never a torn memcpy, but
+// the bytes are not the ones the publish described. This is the valve's sensor, so it runs
+// whenever the decode thread is on, whether or not the stage timers are on; only the counter
+// accumulation is gated (inside the gfx adds). Untracked arrays (host-packed, B1 snapshots)
+// never count: their publish generation is kGuestWriteUntracked.
+static void probe_array_upload(const AttrArray& array, uint32_t uploadedBytes) {
+  if (!decode_thread_active() || array.publishGeneration == aurora::kGuestWriteUntracked ||
+      array.data == nullptr) {
+    return;
+  }
+  if (aurora::guest_write_generation(array.data, array.size) != array.publishGeneration) {
+    note_array_upload_mismatch(uploadedBytes, g_replayingDisplayList);
+  }
 }
 
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
@@ -3064,9 +3092,21 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
     __GXSetDirtyState();
   }
 
+  // With the decode thread on, the vertices go into its batch and are checked there; a size
+  // mismatch is logged and dropped instead of being handed back for the caller's fallback.
+  if (decode_thread_active()) {
+    queue_raw_draw(static_cast<uint8_t>(prim), static_cast<uint8_t>(fmt), vertices, vtxCount, vertexBytes);
+    return true;
+  }
+
   // Raw bridge draws consume live decoded GX state that is also maintained by the HLE producer.
   drain();
+  return decode_raw_draw(prim, fmt, vertices, vtxCount, vertexBytes);
+}
 
+bool decode_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
+                     uint32_t vertexBytes) {
+  ProcessTimer timer; // nested in submit_raw_draw's on the game thread, so it counts once there
   u32 vtxSize;
   if (g_gxState.lastVtxFmt == fmt) LIKELY {
     vtxSize = g_gxState.lastVtxSize;
@@ -3638,9 +3678,11 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
     auto& array = g_gxState.arrays[i];
     if (used_range_enabled() && attrRanges != nullptr) {
       ranges.vaRanges[i - GX_VA_POS] = used_range_upload(array, attrRanges[i - GX_VA_POS]);
+      probe_array_upload(array, ranges.vaRanges[i - GX_VA_POS].size);
     } else {
       array.cachedRange = storage_cached_upload(array.data, array.size);
       ranges.vaRanges[i - GX_VA_POS] = array.cachedRange;
+      probe_array_upload(array, array.size);
       if (used_range_enabled()) {
         // The walk failed for this draw: record the whole upload so a later merge check
         // compares against what is actually in the arena, not an older draw's slice.
@@ -3857,7 +3899,7 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     pos += 4;
     set_render_scissor({left, top, width, height});
   } else if (subCmd >= GX_LOAD_AURORA_ARRAYBASE && subCmd <= (GX_LOAD_AURORA_ARRAYBASE | 0x0f)) {
-    CHECK(pos + 13 <= size, "GX_LOAD_AURORA_ARRAYBASE read overrun");
+    CHECK(pos + 21 <= size, "GX_LOAD_AURORA_ARRAYBASE read overrun");
     u32 attrIdx = subCmd - GX_LOAD_AURORA_ARRAYBASE + GX_VA_POS;
 
     u64 arrayAddr = read_u64(data + pos, bigEndian);
@@ -3866,6 +3908,8 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     pos += 4;
     bool le = data[pos] == 1;
     pos += 1;
+    u64 publishGeneration = read_u64(data + pos, bigEndian);
+    pos += 8;
 
     auto& array = g_gxState.arrays[attrIdx];
     const auto newData = reinterpret_cast<void*>(arrayAddr);
@@ -3878,6 +3922,10 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
       array.uploadedValid = false;
       mark_pipeline_state_dirty();
     }
+    // The generation this publish carried, even when the array itself is unchanged: the guest
+    // may have rewritten the same bytes at the same address, and the upload-time probe compares
+    // against this publish, not against an older one.
+    array.publishGeneration = publishGeneration;
   } else if (subCmd == GX_LOAD_AURORA_TEXOBJ) {
     CHECK(pos + 34 <= size, "GX_LOAD_AURORA_TEXOBJ read overrun");
     const auto texMapId = data[pos];
@@ -4040,6 +4088,9 @@ extern "C" void AuroraSetWidePerspectiveAspect(float aspect) {
 // Decoded vertex descriptor/format state, so the runtime can mirror changes a host display list made.
 extern "C" void aurora_gx_vtx_state(uint8_t* desc26, uint8_t* fmt8x26x3) {
   using namespace aurora::gx;  // defined outside the namespace for C linkage
+  // Reads live decoder state: with the decode thread on, wait until it has decoded what sync
+  // mode would have by now, or the state read back is the decoder's, not the game's.
+  aurora::gx::fifo::sync();
   for (int a = 0; a < 26 && a < int(MaxVtxAttr); ++a) desc26[a] = static_cast<uint8_t>(g_gxState.vtxDesc[a]);
   for (int f = 0; f < 8; ++f)
     for (int a = 0; a < 26 && a < int(MaxVtxAttr); ++a) {

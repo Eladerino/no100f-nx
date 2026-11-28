@@ -25,8 +25,9 @@ extern "C" {
 
 /**
  * Aurora equivalent of CP_REG_ARRAYBASE_ID: sets the base address and size of a vertex array.
- * This command must be followed by a 64-bit memory address, 32-bit size, and 1-byte little-endian flag.
- * The index of the vertex array is given by the lowest 4 bits of the command ID,
+ * This command must be followed by a 64-bit memory address, 32-bit size, 1-byte little-endian flag,
+ * and a 64-bit guest-write generation (the value of the array's bytes at publish time; see
+ * guest_write_generation in gfx/common.hpp). The index of the vertex array is given by the lowest 4 bits of the command ID,
  * e.g. writing GX_LOAD_AURORA_ARRAYBASE + 5 will set the vertex array for the sixth vertex attribute.
  * To set strides, use the normal CP_REG_ARRAYSTRIDE_ID register.
  */
@@ -115,6 +116,70 @@ void AuroraStageTimerTotals(uint64_t* admitNs, uint64_t* resolveNs, uint64_t* up
 // GXCopyTex calls and the new GPU textures they needed, since the last call (profiling).
 void AuroraTakeCopyStats(uint64_t* copies, uint64_t* creates);
 
+/*
+ * The decode thread (Switch Diagnostics "cpthread"; see lib/gx/fifo.cpp). What a game-thread
+ * wait on the decode thread counts under, for the [cpwait] line. First-named site wins while
+ * waits nest, so an outer wait keeps its name.
+ */
+typedef enum _AuroraGxWaitSite {
+  AURORA_GX_WAIT_OTHER = 0,
+  AURORA_GX_WAIT_QUEUE,
+  AURORA_GX_WAIT_END_FRAME,
+  AURORA_GX_WAIT_COPY_DISP,
+  AURORA_GX_WAIT_COPY_TEX,
+  AURORA_GX_WAIT_COPY_SETUP,
+  AURORA_GX_WAIT_DRAW_DONE,
+  AURORA_GX_WAIT_DRAW_SYNC,
+  AURORA_GX_WAIT_BBOX,
+  AURORA_GX_WAIT_SITE_COUNT,
+} AuroraGxWaitSite;
+
+/**
+ * Waits until the decode thread has decoded what sync mode would have decoded by now (see
+ * fifo::sync). A no-op while the decode thread is off.
+ */
+void AuroraGxSync(void);
+
+/**
+ * Names the wait site for waits on the decode thread until the returned previous site is
+ * restored with AuroraGxEndWaitSite (first-named site wins while waits nest).
+ */
+AuroraGxWaitSite AuroraGxBeginWaitSite(AuroraGxWaitSite site);
+void AuroraGxEndWaitSite(AuroraGxWaitSite previous);
+
+/**
+ * The decode thread's kernel handle while it runs, on Switch; 0 elsewhere and while no decode
+ * thread runs. For the guest profiler's sampler, which must sample the decode thread too.
+ */
+uint32_t AuroraGxDecodeThreadHandle(void);
+
+/** True from the frame the decode thread took over (game thread only). */
+int AuroraGxDecodeThreadActive(void);
+
+/*
+ * Decode-thread counter totals (NO100F_STAGE_TIMERS; all zero while the timers are off). The
+ * arrays are indexed by AuroraGxWaitSite. cpbatch is what the decode thread spent decoding
+ * (plus what it spent waiting for the frame worker to seal the frame, and the bytes it decoded);
+ * cpwait is what the game thread spent waiting on the decode thread, per site; cpsync is how
+ * many syncs and finishes ran, per site. cpprobe counts array publish-vs-upload generation
+ * mismatches found at decode time (live stream and display-list replays separately) and how
+ * many bytes they covered; valveTrips counts the one-off drains the valve forced (live-stream
+ * record-time trips and decode-time trips together).
+ */
+typedef struct _AuroraCpThreadStats {
+  uint64_t cpbatchDecodeNs;
+  uint64_t cpbatchSealedWaitNs;
+  uint64_t cpbatchBytes;
+  uint64_t cpwaitNs[AURORA_GX_WAIT_SITE_COUNT];
+  uint64_t cpsyncCount[AURORA_GX_WAIT_SITE_COUNT];
+  uint64_t probeLiveMismatches;
+  uint64_t probeLiveBytes;
+  uint64_t probeDlMismatches;
+  uint64_t probeDlBytes;
+  uint64_t valveTrips;
+} AuroraCpThreadStats;
+void AuroraCpThreadTotals(AuroraCpThreadStats* out);
+
 /**
  * Retrieves the current content framebuffer size.
  */
@@ -165,6 +230,20 @@ void GXApplyBPReg(u8 reg, u32 value);
 
 #if __cplusplus
 }
+#endif
+
+#if defined(__cplusplus)
+/** RAII wrapper for AuroraGxBeginWaitSite / AuroraGxEndWaitSite. Game thread only. */
+class AuroraGxWaitSiteScope {
+public:
+  explicit AuroraGxWaitSiteScope(AuroraGxWaitSite site) : m_previous(AuroraGxBeginWaitSite(site)) {}
+  ~AuroraGxWaitSiteScope() { AuroraGxEndWaitSite(m_previous); }
+  AuroraGxWaitSiteScope(const AuroraGxWaitSiteScope&) = delete;
+  AuroraGxWaitSiteScope& operator=(const AuroraGxWaitSiteScope&) = delete;
+
+private:
+  AuroraGxWaitSite m_previous;
+};
 #endif
 
 #endif

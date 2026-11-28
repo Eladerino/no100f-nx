@@ -24,3 +24,13 @@ void aurora_switch_dk_shutdown(void);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+// The GX decode thread request (lib/gx/fifo.cpp): set once at renderer init from dk_diag.txt.
+// No env var: Aurora reads the request at each frame's end (apply_decode_thread_request), so
+// the toggle takes effect at the next frame end and a frame never mixes the two modes.
+namespace aurora::gx::fifo {
+void set_decode_thread_requested(bool on) noexcept;
+void set_decode_thread_placement(int arm) noexcept;
+} // namespace aurora::gx::fifo
+#endif
