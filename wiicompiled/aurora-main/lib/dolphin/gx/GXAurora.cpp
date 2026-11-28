@@ -178,6 +178,7 @@ void GXSetViewportScissorRenderSafeArea(f32 aspect) {
 }
 
 void AuroraGxSync() { aurora::gx::fifo::sync(); }
+void AuroraGxNoteXfSnapshotWrap() { aurora::gfx::stage_time_add_xf_snapshot_wrap(); }
 
 AuroraGxWaitSite AuroraGxBeginWaitSite(AuroraGxWaitSite site) { return aurora::gx::fifo::begin_wait_site(site); }
 

@@ -316,6 +316,8 @@ inline bool PackIndexedAttrData(const uint8_t* srcBase, uint32_t stride, uint32_
 // is host memory, untracked by the guest-write hooks, so the generation probe skips it by
 // construction. NSMBW-style wrap rule: if the span does not fit before the end of the ring,
 // sync first (so the decode thread is done with every ring byte in flight), then restart at 0.
+// The wrap is counted (AuroraGxNoteXfSnapshotWrap) for the [cpbatch] line, so the flight can
+// tell whether the ring ever wrapped.
 // A span larger than the ring falls back to the live pointer (never expected: spans are a few
 // hundred bytes). Game thread only: the parse loop and the display-list replay both run there.
 inline constexpr size_t kXfSnapshotRingBytes = 64 * 1024;
@@ -329,6 +331,7 @@ inline const uint8_t* SnapshotXfArray(const uint8_t* hostPtr, uint32_t span) {
     }
     if (g_xfSnapshotCursor + span > kXfSnapshotRingBytes) {
         AuroraGxSync();
+        AuroraGxNoteXfSnapshotWrap();
         g_xfSnapshotCursor = 0;
     }
     uint8_t* dst = g_xfSnapshotRing + g_xfSnapshotCursor;

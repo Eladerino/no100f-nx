@@ -2258,11 +2258,17 @@ std::atomic<uint64_t> g_cpBatchSealedWaitNanos{0};
 std::atomic<uint64_t> g_cpBatchBytes{0};
 std::atomic<uint64_t> g_cpWaitNanos[kCpWaitSiteCount]{};
 std::atomic<uint64_t> g_cpSyncCount[kCpWaitSiteCount]{};
+std::atomic<uint64_t> g_cpSyncPosNanos[kCpWaitSiteCount]{};
+std::atomic<uint64_t> g_cpSyncPosCount[kCpWaitSiteCount]{};
 std::atomic<uint64_t> g_cpProbeLiveMismatches{0};
 std::atomic<uint64_t> g_cpProbeLiveBytes{0};
 std::atomic<uint64_t> g_cpProbeDlMismatches{0};
 std::atomic<uint64_t> g_cpProbeDlBytes{0};
 std::atomic<uint64_t> g_cpValveTrips{0};
+std::atomic<uint64_t> g_cpXfSnapshotWraps{0};
+std::atomic<uint64_t> g_cpHashGuardChecked{0};
+std::atomic<uint64_t> g_cpHashGuardLiveMismatches{0};
+std::atomic<uint64_t> g_cpHashGuardDlMismatches{0};
 } // namespace
 
 bool stage_timers_enabled() noexcept {
@@ -2290,6 +2296,14 @@ void stage_time_add_cpsync(int site) noexcept {
   g_cpSyncCount[site].fetch_add(1, std::memory_order_relaxed);
 }
 
+void stage_time_add_cpsync_position(int site, std::chrono::nanoseconds elapsed) noexcept {
+  if (!stage_timers_enabled()) return;
+  if (site < 0 || site >= kCpWaitSiteCount) return;
+  g_cpSyncPosNanos[site].fetch_add(static_cast<uint64_t>(elapsed.count()),
+                                   std::memory_order_relaxed);
+  g_cpSyncPosCount[site].fetch_add(1, std::memory_order_relaxed);
+}
+
 void stage_time_add_array_probe(uint32_t bytes, bool fromDisplayList) noexcept {
   if (!stage_timers_enabled()) return;
   if (fromDisplayList) {
@@ -2304,6 +2318,23 @@ void stage_time_add_array_probe(uint32_t bytes, bool fromDisplayList) noexcept {
 void stage_time_add_array_valve_trip() noexcept {
   if (!stage_timers_enabled()) return;
   g_cpValveTrips.fetch_add(1, std::memory_order_relaxed);
+}
+
+void stage_time_add_xf_snapshot_wrap() noexcept {
+  if (!stage_timers_enabled()) return;
+  g_cpXfSnapshotWraps.fetch_add(1, std::memory_order_relaxed);
+}
+
+void stage_time_add_hash_guard(bool mismatch, bool fromDisplayList) noexcept {
+  if (!stage_timers_enabled()) return;
+  g_cpHashGuardChecked.fetch_add(1, std::memory_order_relaxed);
+  if (mismatch) {
+    if (fromDisplayList) {
+      g_cpHashGuardDlMismatches.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      g_cpHashGuardLiveMismatches.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
 }
 
 } // namespace aurora::gfx
@@ -2322,10 +2353,16 @@ extern "C" void AuroraCpThreadTotals(AuroraCpThreadStats* out) {
   for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
     out->cpwaitNs[i] = aurora::gfx::g_cpWaitNanos[i].load(std::memory_order_relaxed);
     out->cpsyncCount[i] = aurora::gfx::g_cpSyncCount[i].load(std::memory_order_relaxed);
+    out->cpSyncPosNs[i] = aurora::gfx::g_cpSyncPosNanos[i].load(std::memory_order_relaxed);
+    out->cpSyncPosCount[i] = aurora::gfx::g_cpSyncPosCount[i].load(std::memory_order_relaxed);
   }
   out->probeLiveMismatches = aurora::gfx::g_cpProbeLiveMismatches.load(std::memory_order_relaxed);
   out->probeLiveBytes = aurora::gfx::g_cpProbeLiveBytes.load(std::memory_order_relaxed);
   out->probeDlMismatches = aurora::gfx::g_cpProbeDlMismatches.load(std::memory_order_relaxed);
   out->probeDlBytes = aurora::gfx::g_cpProbeDlBytes.load(std::memory_order_relaxed);
   out->valveTrips = aurora::gfx::g_cpValveTrips.load(std::memory_order_relaxed);
+  out->xfSnapshotWraps = aurora::gfx::g_cpXfSnapshotWraps.load(std::memory_order_relaxed);
+  out->hashGuardChecked = aurora::gfx::g_cpHashGuardChecked.load(std::memory_order_relaxed);
+  out->hashGuardLiveMismatches = aurora::gfx::g_cpHashGuardLiveMismatches.load(std::memory_order_relaxed);
+  out->hashGuardDlMismatches = aurora::gfx::g_cpHashGuardDlMismatches.load(std::memory_order_relaxed);
 }

@@ -235,6 +235,16 @@ std::atomic<bool> g_requested{false};
 std::atomic<bool> g_stopping{false};
 // What the game thread's waits on the decode thread count under (AuroraGxBeginWaitSite).
 AuroraGxWaitSite sWaitSite = AURORA_GX_WAIT_OTHER;
+
+// Frame-start anchor for the sync-position counters (patch 14, review 3 Ask 1): the time the
+// last end_frame boundary passed, set in apply_decode_thread_request (called once per frame,
+// after the drain, on either end_frame path). finish()/sync() record each wait's elapsed time
+// since this anchor, per site; the [cpsyncpos] line prints the mean as a fraction of the
+// frame. Game thread only, like sWaitSite. Not valid until the first end_frame has run: a
+// sync before that (none is expected on the flight) measures against the epoch and would
+// poison the sums, so the record sites check g_frameStartValid.
+std::chrono::steady_clock::time_point g_frameStart{};
+bool g_frameStartValid = false;
 // The decode thread's kernel handle while it runs (Switch), for the guest profiler's sampler.
 std::atomic<uint32_t> g_threadHandle{0};
 // The array generation valve (spec section 3.1, trap b): set by the decode thread when a draw
@@ -499,6 +509,9 @@ void hand_off(bool all, AuroraGxWaitSite site) {
 // Hands over everything recorded and waits until the decode thread has decoded it.
 void finish() {
   gfx::stage_time_add_cpsync(sWaitSite);
+  if (g_frameStartValid) {
+    gfx::stage_time_add_cpsync_position(sWaitSite, std::chrono::steady_clock::now() - g_frameStart);
+  }
   hand_off(true, sWaitSite);
   auto& d = decoder();
   std::unique_lock lock(d.mutex);
@@ -549,13 +562,16 @@ bool array_publish_moved(const void* data, uint32_t size) noexcept {
 void note_array_upload_mismatch(uint32_t bytes, bool fromDisplayList) noexcept {
   gfx::stage_time_add_array_probe(bytes, fromDisplayList);
   if (!fromDisplayList) {
-    g_arrayValveTripped.store(true, std::memory_order_relaxed);
+    // Release: the decode thread publishes this after observing a moved generation; the
+    // game thread's acquire in take_array_valve_trip pairs with it. A relaxed store here
+    // happens to work on x86 (every store is release there) and fails silently on ARM.
+    g_arrayValveTripped.store(true, std::memory_order_release);
     gfx::stage_time_add_array_valve_trip();
   }
 }
 
 bool take_array_valve_trip() noexcept {
-  return g_arrayValveTripped.exchange(false, std::memory_order_relaxed);
+  return g_arrayValveTripped.exchange(false, std::memory_order_acquire);
 }
 
 void set_decode_thread_requested(bool on) noexcept { g_requested.store(on, std::memory_order_relaxed); }
@@ -563,6 +579,9 @@ void set_decode_thread_requested(bool on) noexcept { g_requested.store(on, std::
 bool decode_thread_requested() noexcept { return g_requested.load(std::memory_order_relaxed); }
 
 void apply_decode_thread_request() {
+  // Frame boundary (patch 14): the next frame's work starts after this returns.
+  g_frameStart = std::chrono::steady_clock::now();
+  g_frameStartValid = true;
   const bool want = g_requested.load(std::memory_order_relaxed);
   if (want == detail::sAsyncDecode) {
     return;
@@ -589,6 +608,9 @@ void sync() {
     return;
   }
   gfx::stage_time_add_cpsync(sWaitSite);
+  if (g_frameStartValid) {
+    gfx::stage_time_add_cpsync_position(sWaitSite, std::chrono::steady_clock::now() - g_frameStart);
+  }
   hand_off(false, sWaitSite);
   auto& d = decoder();
   std::unique_lock lock(d.mutex);

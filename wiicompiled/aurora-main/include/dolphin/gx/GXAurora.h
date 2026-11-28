@@ -26,8 +26,10 @@ extern "C" {
 /**
  * Aurora equivalent of CP_REG_ARRAYBASE_ID: sets the base address and size of a vertex array.
  * This command must be followed by a 64-bit memory address, 32-bit size, 1-byte little-endian flag,
- * and a 64-bit guest-write generation (the value of the array's bytes at publish time; see
- * guest_write_generation in gfx/common.hpp). The index of the vertex array is given by the lowest 4 bits of the command ID,
+ * a 64-bit guest-write generation (the value of the array's bytes at publish time; see
+ * guest_write_generation in gfx/common.hpp), and a 64-bit content hash of the array's first 64
+ * bytes (0 when the publish was not sampled; see hash_first_64_bytes). The index of the vertex
+ * array is given by the lowest 4 bits of the command ID,
  * e.g. writing GX_LOAD_AURORA_ARRAYBASE + 5 will set the vertex array for the sixth vertex attribute.
  * To set strides, use the normal CP_REG_ARRAYSTRIDE_ID register.
  */
@@ -161,10 +163,15 @@ int AuroraGxDecodeThreadActive(void);
  * arrays are indexed by AuroraGxWaitSite. cpbatch is what the decode thread spent decoding
  * (plus what it spent waiting for the frame worker to seal the frame, and the bytes it decoded);
  * cpwait is what the game thread spent waiting on the decode thread, per site; cpsync is how
- * many syncs and finishes ran, per site. cpprobe counts array publish-vs-upload generation
+ * many syncs and finishes ran, per site. cpSyncPosNs/cpSyncPosCount accumulate, per site,
+ * the elapsed time from the last end_frame boundary to each sync and how many syncs ran, so
+ * the [cpsyncpos] line can print each site's mean position as a fraction of the frame.
+ * cpprobe counts array publish-vs-upload generation
  * mismatches found at decode time (live stream and display-list replays separately) and how
  * many bytes they covered; valveTrips counts the one-off drains the valve forced (live-stream
- * record-time trips and decode-time trips together).
+ * record-time trips and decode-time trips together). hashGuard counts the sampled 64-byte
+ * content checks at decode time (checked, and live-stream vs display-list mismatches).
+ * xfSnapshotWraps counts the B1 snapshot ring wraps (patch 16).
  */
 typedef struct _AuroraCpThreadStats {
   uint64_t cpbatchDecodeNs;
@@ -172,13 +179,22 @@ typedef struct _AuroraCpThreadStats {
   uint64_t cpbatchBytes;
   uint64_t cpwaitNs[AURORA_GX_WAIT_SITE_COUNT];
   uint64_t cpsyncCount[AURORA_GX_WAIT_SITE_COUNT];
+  uint64_t cpSyncPosNs[AURORA_GX_WAIT_SITE_COUNT];
+  uint64_t cpSyncPosCount[AURORA_GX_WAIT_SITE_COUNT];
   uint64_t probeLiveMismatches;
   uint64_t probeLiveBytes;
   uint64_t probeDlMismatches;
   uint64_t probeDlBytes;
   uint64_t valveTrips;
+  uint64_t hashGuardChecked;
+  uint64_t hashGuardLiveMismatches;
+  uint64_t hashGuardDlMismatches;
+  uint64_t xfSnapshotWraps;
 } AuroraCpThreadStats;
 void AuroraCpThreadTotals(AuroraCpThreadStats* out);
+
+/** Counts one B1 snapshot-ring wrap (patch 16): the wrap in SnapshotXfArray, for the [cpbatch] line. */
+void AuroraGxNoteXfSnapshotWrap(void);
 
 /**
  * Retrieves the current content framebuffer size.

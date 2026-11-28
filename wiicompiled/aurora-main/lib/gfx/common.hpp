@@ -74,6 +74,15 @@ inline bool guest_write_generation_matches(uint64_t stored, uint64_t current) no
   return current != kGuestWriteUntracked && stored == current;
 }
 
+// First-64-bytes content hash for the cpthread hash guard (patch 15, review 3 Ask 1): a
+// cheap XXH3 over the first 64 bytes an array publish carries, so an in-place rewrite the
+// generation probe cannot see (untracked arrays, or a write between the generation sample
+// and the byte read) still shows up as a mismatch at decode time. 0 for null/empty data.
+inline uint64_t hash_first_64_bytes(const void* data, uint32_t size) noexcept {
+  if (data == nullptr || size == 0) return 0;
+  return static_cast<uint64_t>(xxh3_hash_s(data, size < 64 ? size : 64));
+}
+
 class Hasher {
 public:
   explicit Hasher(const XXH64_hash_t seed = 0) {
@@ -241,8 +250,11 @@ void stage_time_add_cpbatch(std::chrono::nanoseconds decode, std::chrono::nanose
                             uint64_t bytes) noexcept;
 void stage_time_add_cpwait(std::chrono::nanoseconds duration, int site) noexcept;
 void stage_time_add_cpsync(int site) noexcept;
+void stage_time_add_cpsync_position(int site, std::chrono::nanoseconds elapsed) noexcept;
 void stage_time_add_array_probe(uint32_t bytes, bool fromDisplayList) noexcept;
 void stage_time_add_array_valve_trip() noexcept;
+void stage_time_add_xf_snapshot_wrap() noexcept;
+void stage_time_add_hash_guard(bool mismatch, bool fromDisplayList) noexcept;
 
 inline constexpr bool UseTextureBuffer = false;
 inline constexpr uint64_t UniformBufferSize = 25165824;  // 24mb

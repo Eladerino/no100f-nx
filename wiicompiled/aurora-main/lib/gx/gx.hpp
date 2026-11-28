@@ -295,6 +295,10 @@ struct AttrArray {
   // current generation against this; excluded from operator== below, since it is a property
   // of the publish, not of the array's identity.
   uint64_t publishGeneration = aurora::kGuestWriteUntracked;
+  // The 64-byte content hash the last ARRAYBASE publish carried for this array (0 when the
+  // publish was not sampled). The decode-time hash guard compares the array's current first
+  // 64 bytes against this; excluded from operator== below, like publishGeneration.
+  uint64_t publishHash = 0;
 };
 inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
   return lhs.data == rhs.data && lhs.size == rhs.size && lhs.stride == rhs.stride && lhs.le == rhs.le;

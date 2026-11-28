@@ -2182,10 +2182,20 @@ static bool used_range_enabled() noexcept {
 // the bytes are not the ones the publish described. This is the valve's sensor, so it runs
 // whenever the decode thread is on, whether or not the stage timers are on; only the counter
 // accumulation is gated (inside the gfx adds). Untracked arrays (host-packed, B1 snapshots)
-// never count: their publish generation is kGuestWriteUntracked.
+// never count for the generation probe: their publish generation is kGuestWriteUntracked.
+// The hash guard below runs for untracked arrays too (patch 15): it compares the array's
+// current first 64 bytes against the hash its ARRAYBASE publish carried, and it only counts
+// (it never trips the valve, never drains, never changes behavior).
 static void probe_array_upload(const AttrArray& array, uint32_t uploadedBytes) {
-  if (!decode_thread_active() || array.publishGeneration == aurora::kGuestWriteUntracked ||
-      array.data == nullptr) {
+  if (!decode_thread_active() || array.data == nullptr) {
+    return;
+  }
+  if (array.publishHash != 0) {
+    gfx::stage_time_add_hash_guard(
+        aurora::hash_first_64_bytes(array.data, array.size) != array.publishHash,
+        g_replayingDisplayList);
+  }
+  if (array.publishGeneration == aurora::kGuestWriteUntracked) {
     return;
   }
   if (aurora::guest_write_generation(array.data, array.size) != array.publishGeneration) {
@@ -3899,7 +3909,7 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     pos += 4;
     set_render_scissor({left, top, width, height});
   } else if (subCmd >= GX_LOAD_AURORA_ARRAYBASE && subCmd <= (GX_LOAD_AURORA_ARRAYBASE | 0x0f)) {
-    CHECK(pos + 21 <= size, "GX_LOAD_AURORA_ARRAYBASE read overrun");
+    CHECK(pos + 29 <= size, "GX_LOAD_AURORA_ARRAYBASE read overrun");
     u32 attrIdx = subCmd - GX_LOAD_AURORA_ARRAYBASE + GX_VA_POS;
 
     u64 arrayAddr = read_u64(data + pos, bigEndian);
@@ -3909,6 +3919,8 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     bool le = data[pos] == 1;
     pos += 1;
     u64 publishGeneration = read_u64(data + pos, bigEndian);
+    pos += 8;
+    u64 publishHash = read_u64(data + pos, bigEndian);
     pos += 8;
 
     auto& array = g_gxState.arrays[attrIdx];
@@ -3926,6 +3938,9 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     // may have rewritten the same bytes at the same address, and the upload-time probe compares
     // against this publish, not against an older one.
     array.publishGeneration = publishGeneration;
+    // The content hash this publish carried (0 when unsampled): the decode-time hash guard
+    // compares the array's current first 64 bytes against this publish, like the generation.
+    array.publishHash = publishHash;
   } else if (subCmd == GX_LOAD_AURORA_TEXOBJ) {
     CHECK(pos + 34 <= size, "GX_LOAD_AURORA_TEXOBJ read overrun");
     const auto texMapId = data[pos];

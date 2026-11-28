@@ -2909,12 +2909,18 @@ static AuroraCpThreadStats CpStatsDiff(const AuroraCpThreadStats& a, const Auror
     for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
         r.cpwaitNs[i] = a.cpwaitNs[i] - b.cpwaitNs[i];
         r.cpsyncCount[i] = a.cpsyncCount[i] - b.cpsyncCount[i];
+        r.cpSyncPosNs[i] = a.cpSyncPosNs[i] - b.cpSyncPosNs[i];
+        r.cpSyncPosCount[i] = a.cpSyncPosCount[i] - b.cpSyncPosCount[i];
     }
     r.probeLiveMismatches = a.probeLiveMismatches - b.probeLiveMismatches;
     r.probeLiveBytes = a.probeLiveBytes - b.probeLiveBytes;
     r.probeDlMismatches = a.probeDlMismatches - b.probeDlMismatches;
     r.probeDlBytes = a.probeDlBytes - b.probeDlBytes;
     r.valveTrips = a.valveTrips - b.valveTrips;
+    r.xfSnapshotWraps = a.xfSnapshotWraps - b.xfSnapshotWraps;
+    r.hashGuardChecked = a.hashGuardChecked - b.hashGuardChecked;
+    r.hashGuardLiveMismatches = a.hashGuardLiveMismatches - b.hashGuardLiveMismatches;
+    r.hashGuardDlMismatches = a.hashGuardDlMismatches - b.hashGuardDlMismatches;
     return r;
 }
 
@@ -3206,9 +3212,11 @@ struct FrameWindow {
         }
         if (sum.cp.cpbatchDecodeNs + sum.cp.cpbatchSealedWaitNs + cpWaitTotal > 0) {
             RT_LOGF(RT_TAG_VI,
-                    "[cpbatch] frames %u-%u: per frame decode %.2f ms + sealed wait %.2f ms, %.1f KiB decoded\n",
+                    "[cpbatch] frames %u-%u: per frame decode %.2f ms + sealed wait %.2f ms, %.1f KiB decoded; "
+                    "XF snapshot wraps %llu in window\n",
                     lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame, sum.cp.cpbatchDecodeNs / ns,
-                    sum.cp.cpbatchSealedWaitNs / ns, sum.cp.cpbatchBytes / (1024.0 * n));
+                    sum.cp.cpbatchSealedWaitNs / ns, sum.cp.cpbatchBytes / (1024.0 * n),
+                    static_cast<unsigned long long>(sum.cp.xfSnapshotWraps));
             RT_LOGF(RT_TAG_VI,
                     "[cpwait] frames %u-%u: per frame game waits %.2f ms = queue %.2f + endframe %.2f + copydisp %.2f + "
                     "copytex %.2f + copysetup %.2f + drawdone %.2f + drawsync %.2f + bbox %.2f + other %.2f; syncs %llu\n",
@@ -3219,20 +3227,51 @@ struct FrameWindow {
                     sum.cp.cpwaitNs[AURORA_GX_WAIT_DRAW_SYNC] / ns, sum.cp.cpwaitNs[AURORA_GX_WAIT_BBOX] / ns,
                     sum.cp.cpwaitNs[AURORA_GX_WAIT_OTHER] / ns,
                     static_cast<unsigned long long>(cpSyncTotal));
+            // Sync positions (patch 14, review 3 Ask 1): each site's mean position in the
+            // frame, as a fraction of the window's mean frame period (frameMs / n). end_frame
+            // and GXCopyDisp sit at the frame boundary (fraction near 1); the two GXCopyTex
+            // calls are the unknown this answers. Only sites that synced print a nonzero
+            // fraction. A [cpsyncpos] line that never appears means no sync ran in the window.
+            uint64_t cpSyncPosTotal = 0;
+            for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+                cpSyncPosTotal += sum.cp.cpSyncPosCount[i];
+            }
+            if (cpSyncPosTotal > 0) {
+                const double framePeriodMs = frameMs / n;
+                double posFrac[AURORA_GX_WAIT_SITE_COUNT];
+                for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+                    posFrac[i] = sum.cp.cpSyncPosCount[i] == 0
+                        ? 0.0
+                        : (sum.cp.cpSyncPosNs[i] / (1e6 * static_cast<double>(sum.cp.cpSyncPosCount[i]))) /
+                              framePeriodMs;
+                }
+                RT_LOGF(RT_TAG_VI,
+                        "[cpsyncpos] frames %u-%u: mean sync position as fraction of frame = queue %.2f + endframe %.2f + "
+                        "copydisp %.2f + copytex %.2f + copysetup %.2f + drawdone %.2f + drawsync %.2f + bbox %.2f + other %.2f; syncs %llu\n",
+                        lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame, posFrac[0],
+                        posFrac[1], posFrac[2], posFrac[3], posFrac[4], posFrac[5], posFrac[6],
+                        posFrac[7], posFrac[8],
+                        static_cast<unsigned long long>(cpSyncPosTotal));
+            }
         }
-        // Generation probe (spec section 3.4): array publish-vs-upload generation mismatches
-        // found at decode time, and the one-off drains the valve forced. Live-stream trips
-        // drain once at the next hand-off; display-list replays count only.
-        if (sum.cp.probeLiveMismatches + sum.cp.probeDlMismatches + sum.cp.valveTrips > 0) {
+        // Probe (patch 10, extended patch 15): mismatch counts + valve trips + the
+        // hash-guard count, per window. The line prints whenever the guard ran at all, so a
+        // clean route still shows "hash guard N checked, 0 live + 0 DL mismatched": a zero
+        // result is visible evidence, not the absence of the line.
+        if (sum.cp.probeLiveMismatches + sum.cp.probeDlMismatches + sum.cp.valveTrips +
+            sum.cp.hashGuardChecked > 0) {
             RT_LOGF(RT_TAG_VI,
                     "[cpprobe] frames %u-%u: live mismatches %llu (%.1f KiB), display-list mismatches %llu (%.1f KiB), "
-                    "valve trips %llu\n",
+                    "valve trips %llu; hash guard %llu checked, %llu live + %llu DL mismatched\n",
                     lastFrame - static_cast<uint32_t>(frames) + 1, lastFrame,
                     static_cast<unsigned long long>(sum.cp.probeLiveMismatches),
                     sum.cp.probeLiveBytes / (1024.0 * n),
                     static_cast<unsigned long long>(sum.cp.probeDlMismatches),
                     sum.cp.probeDlBytes / (1024.0 * n),
-                    static_cast<unsigned long long>(sum.cp.valveTrips));
+                    static_cast<unsigned long long>(sum.cp.valveTrips),
+                    static_cast<unsigned long long>(sum.cp.hashGuardChecked),
+                    static_cast<unsigned long long>(sum.cp.hashGuardLiveMismatches),
+                    static_cast<unsigned long long>(sum.cp.hashGuardDlMismatches));
         }
     }
 };

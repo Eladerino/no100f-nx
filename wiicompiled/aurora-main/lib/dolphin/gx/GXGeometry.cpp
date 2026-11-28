@@ -300,6 +300,21 @@ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le) {
   GX_WRITE_U8(le ? 1 : 0);
   GX_WRITE_U64(aurora::guest_write_generation(data, size));
 
+  // Hash guard (patch 15): the sampled content hash of the array's first 64 bytes, for the
+  // decode-side hash guard. Only when the decode thread is on (nothing reads it otherwise),
+  // and only on a sample of publishes (1 in 64): a 64-byte hash on every publish would cost
+  // real game-thread time. Unsampled publishes write 0, which the decode side reads as "no
+  // hash sampled"; a genuine XXH3 result of 0 is 2^-64 unlikely, and empty arrays hash 0 but
+  // upload nothing to check.
+  u64 publishHash = 0;
+  if (aurora::gx::fifo::decode_thread_active()) {
+    static uint32_t s_hashGuardPublishSample = 0;
+    if ((++s_hashGuardPublishSample & 63) == 0) {
+      publishHash = aurora::hash_first_64_bytes(data, size);
+    }
+  }
+  GX_WRITE_U64(publishHash);
+
   // Write array stride
   GX_WRITE_CP_REG(CP_REG_ARRAYSTRIDE_ID | cpIdx, stride);
 }
