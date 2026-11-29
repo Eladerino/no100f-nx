@@ -3083,6 +3083,28 @@ struct FrameWindow {
         sum.stageUniform += d.stageUniform;
         sum.stageRecord += d.stageRecord;
         sum.stageBBox += d.stageBBox;
+        // Decode-thread counters (NO100F_STAGE_TIMERS): accumulate the per-frame
+        // cp diff into the window sum, mirroring CpStatsDiff. Without this, the
+        // [cpbatch]/[cpwait]/[cpsyncpos]/[cpprobe] print gates in Log() read
+        // sum.cp fields that are always zero and the lines can never print.
+        sum.cp.cpbatchDecodeNs += d.cp.cpbatchDecodeNs;
+        sum.cp.cpbatchSealedWaitNs += d.cp.cpbatchSealedWaitNs;
+        sum.cp.cpbatchBytes += d.cp.cpbatchBytes;
+        for (int i = 0; i < AURORA_GX_WAIT_SITE_COUNT; ++i) {
+            sum.cp.cpwaitNs[i] += d.cp.cpwaitNs[i];
+            sum.cp.cpsyncCount[i] += d.cp.cpsyncCount[i];
+            sum.cp.cpSyncPosNs[i] += d.cp.cpSyncPosNs[i];
+            sum.cp.cpSyncPosCount[i] += d.cp.cpSyncPosCount[i];
+        }
+        sum.cp.probeLiveMismatches += d.cp.probeLiveMismatches;
+        sum.cp.probeLiveBytes += d.cp.probeLiveBytes;
+        sum.cp.probeDlMismatches += d.cp.probeDlMismatches;
+        sum.cp.probeDlBytes += d.cp.probeDlBytes;
+        sum.cp.valveTrips += d.cp.valveTrips;
+        sum.cp.xfSnapshotWraps += d.cp.xfSnapshotWraps;
+        sum.cp.hashGuardChecked += d.cp.hashGuardChecked;
+        sum.cp.hashGuardLiveMismatches += d.cp.hashGuardLiveMismatches;
+        sum.cp.hashGuardDlMismatches += d.cp.hashGuardDlMismatches;
         // Aurora's staging use of the last sealed frame (bytes copied to the GPU buffers per frame)
         if (const AuroraStats* st = aurora_get_stats()) {
             vertBytes += st->lastVertSize;
