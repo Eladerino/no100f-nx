@@ -239,8 +239,8 @@ struct DrawData;
 } // namespace aurora::gx
 
 namespace aurora::gfx {
-// Decode-thread counters (spec section 3.4). The gate is NO100F_STAGE_TIMERS, read once; while
-// unset every add is one predictable branch on the cached bool, and the totals stay zero. The
+// Decode-thread counters (spec section 3.4). The gate is NO100F_STAGE_TIMERS, read fresh on
+// every call; while unset every add is one predictable branch, and the totals stay zero. The
 // cpwait/cpsync sites are AuroraGxWaitSite values (dolphin/gx/GXAurora.h), passed as plain ints
 // to keep this header free of the GXAurora include; kCpWaitSiteCount must match
 // AURORA_GX_WAIT_SITE_COUNT (checked by a static_assert in common.cpp).

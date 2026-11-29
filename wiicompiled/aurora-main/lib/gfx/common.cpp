@@ -2272,8 +2272,11 @@ std::atomic<uint64_t> g_cpHashGuardDlMismatches{0};
 } // namespace
 
 bool stage_timers_enabled() noexcept {
-  static const bool on = std::getenv("NO100F_STAGE_TIMERS") != nullptr;
-  return on;
+  // Fresh read on every call, not a cached static: diag_init sets this env
+  // var during webgpu::initialize, and a first call before that setenv would
+  // poison a cached false forever, silencing every cp counter (the A/B
+  // flight's zero [cpbatch]/[cpwait]/[cpprobe] lines while [gxstage] printed).
+  return std::getenv("NO100F_STAGE_TIMERS") != nullptr;
 }
 
 void stage_time_add_cpbatch(std::chrono::nanoseconds decode, std::chrono::nanoseconds sealedWait,
