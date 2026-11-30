@@ -65,22 +65,36 @@ The main menu offers NEW GAME, LOAD GAME, OPTIONS, THEATRICAL TRAILER, and CREDI
 
 ### Settings
 
-Settings live in `Config.toml` in `sdmc:/switch/no100f-nx/UserData/`. [PENDING: the exact setting list and defaults in the Switch card copy of `Config.toml` have not been verified yet; the card was not in the PC when this draft was written. The table below lists the settings as documented in the shared `Config.toml` in the tree. Treat the card copy as the authority once it is checked.]
+Settings live in `Config.toml` in `sdmc:/switch/no100f-nx/UserData/`. Verified against the Switch card copy of `Config.toml` on 2026-11-30 (3,111 B, sha 6a629806...). The card copy is the authority; the Shipped value column below is its values.
 
-| Setting | What it does |
-|---|---|
-| `fps60` | `true` runs the game at 60 fps when the frame budget allows; `false` runs it at 30 fps. The game times itself by the clock, so it keeps its correct speed either way. |
-| `frame_interpolation_fps` | `0` (off), `120`, or `180`. Only works with `fps60 = true`; it stays off at 30 fps. |
-| `resolution_multiplier` | Render height is 480 times this number: 1.5 is 720p, 2.25 is 1080p. The performance measurements in this README use 1.5. |
-| `widescreen` | True widescreen view in gameplay. |
-| `aspect_mode` | `0` is original 4:3, `1` is 16:9, `2` fills the screen, `3` is cinematic 2.39:1. |
-| `motion_blur` | Strength in percent: `0` is off, up to `50` for extra high. |
-| `ambient_occlusion` | Experimental shading in creases and corners: `0` is off, `35` low, `65` medium. |
-| `ink_outlines` | Cartoon ink outlines: `0` is off, `1` thin, `2` bold. |
-| `bloom` | Experimental glow around lit windows, lamp light, fire, and sparkles: `0` is off, up to `100` for high. |
-| `show_fps` | Shows the frame rate counter. |
-| `holiday` | Holiday events in the hubs: `auto` follows today's date, `off` never, `confetti` for fireworks, or a date like `10-31`. |
-| `dev_tools` | Developer tools (travel, free camera, texture finder). Off by default; leave it off unless you are testing. |
+| Setting | Shipped value | What it does |
+|---|---|---|
+| `fps60` | `false` | `true` runs the game at 60 fps when the frame budget allows; `false` runs it at 30 fps. The game times itself by the clock, so it keeps its correct speed either way. |
+| `frame_interpolation_fps` | `0` | `0` (off), `120`, or `180`. Only works with `fps60 = true`; it stays off at 30 fps. |
+| `resolution_multiplier` | `1.5` | Render height is 480 times this number: 1.5 is 720p, 2.25 is 1080p, 4.5 is 4K, 0 is screen size. The performance measurements in this README use 1.5. |
+| `widescreen` | `true` | True widescreen view in gameplay. `aspect_mode` takes precedence when set. |
+| `force_16_9` | `false` | Older key. Forces 16:9 when `aspect_mode` is not set; `aspect_mode` takes precedence. |
+| `aspect_mode` | `3` | `0` is original 4:3, `1` is 16:9, `2` fills the screen, `3` is cinematic 2.39:1. |
+| `motion_blur` | `0` | Strength in percent: `0` is off, `10` extra low, `20` low, `30` medium, `40` high, `50` extra high. |
+| `ambient_occlusion` | `0` | Experimental shading in creases and corners: `0` is off, `35` low, `65` medium. |
+| `ink_outlines` | `0` | Cartoon ink outlines: `0` is off, `1` thin, `2` bold. |
+| `bloom` | `0` | Experimental glow around lit windows, lamp light, fire, and sparkles: `0` is off, `40` low, `70` medium, `100` high. |
+| `display_mode` | `"borderless"` | Window display mode. |
+| `graphics_api` | `"auto"` | Graphics backend to use; `auto` picks one. |
+| `skip_unready_pipelines` | `true` | Skips rendering pipelines that are not ready yet instead of waiting for them. |
+| `disable_copy_filter` | `true` | Turns off the copy filter. |
+| `show_fps` | `false` | Shows the frame rate counter. |
+| `texture_replacements` | `true` | Loads custom textures from the `texture_replacements/` folder next to `Config.toml` at startup. |
+| `texture_dumps` | `false` | Writes every unmatched texture to `Cache/texture_dumps`, named so it can be used as a replacement. |
+| `holiday` | `"auto"` | Holiday events in the hubs: `auto` follows today's date, `off` never, `confetti` for fireworks, or a date like `10-31`. |
+| `dev_tools` | `false` | Developer tools (travel, free camera, texture finder). Off by default; leave it off unless you are testing. |
+| `record_audio` | `true` | With dev tools on, F3 videos include the game's sound (needs ffmpeg). |
+| `capture_overlay` | `false` | With dev tools on, screenshots and videos include the F8/F10 menus. |
+| `muted` | `false` | Mutes all audio. |
+| `attenuate_music_when_media_plays` | `false` | Lowers the music while other media is playing. |
+| `mix_worker` | `true` | Mixes game audio on its own thread; set `false` to mix inline on the guest thread as the runtime did before. |
+| `network.enabled` | `true` | Network on or off. |
+| `discord.enabled` | `true` | Discord Rich Presence; does nothing until `client_id` names an application. |
 
 Audio volume, music volume, sound effects volume, UI volume, and voices volume are also in the file, each from 0 to 1.
 
