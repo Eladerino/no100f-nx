@@ -235,6 +235,7 @@ function(fw_switch_runtime_sources list_var)
         "${FW_SWITCH_DIR}/runtime/horizon_mman.c"
         "${FW_SWITCH_DIR}/runtime/horizon_net.c"
         "${FW_SWITCH_DIR}/runtime/horizon_mbedtls.c"
+        "${FW_SWITCH_DIR}/runtime/curl_mbedtls_compat.c"
         "${FW_SWITCH_DIR}/runtime/horizon_unistd.c"
         "${FW_SWITCH_DIR}/runtime/horizon_pthread.c"
         "${FW_SWITCH_DIR}/runtime/horizon_tls.c")
