@@ -456,6 +456,7 @@ function(fw_switch_configure_products)
     # The updater core's transport (libcurl) and archive (minizip/zlib) live in the
     # Switch portlibs; the link line carries them the way SPM's does.
     target_link_libraries(WiiCompiled PRIVATE SDL3::SDL3-static nx curl minizip z)
+    target_link_libraries(WiiCompiled PRIVATE MbedTLS::mbedcrypto MbedTLS::mbedx509 MbedTLS::mbedtls)
     target_compile_definitions(WiiCompiled PRIVATE FW_BAKED_VERSION=${FW_SWITCH_VERSION})
     if(FW_SWITCH_DEKO)
         target_link_libraries(WiiCompiled PRIVATE fw_deko deko3d_release)
