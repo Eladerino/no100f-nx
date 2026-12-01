@@ -1,14 +1,14 @@
 // The Switch backend for the built-in updater (wiicompiled/runtime/include/updater.h),
 // over the shared cross-port self-updater core (switch/source/self_updater.{h,cpp},
 // design: ~/workspace/spm-updater-2026-11-05/DESIGN.md). Structure follows SPM main's
-// glue (switch/runtime/updater_horizon.cpp, 209 lines); the restart is the chain-load
+// glue (switch/runtime/updater_horizon.cpp, 209 lines); the restart was the chain-load
 // Brandon chose for this port (call 4, Nov 30): envSetNextLoad + ExitForAuroraWindowClose,
 // in the form SPM's claude/forcestock branch carried before main moved to
-// appletRestartProgram (which main adopted because the chain-load crashed the Sphaira
-// forwarder's in-process reload; no100f launches by title takeover, not through a
-// forwarder, so the forwarder reason does not apply here -- the chain-load probe in
-// the tap loop, spec step 5, is what proves this path on no100f before any real
-// update exists). Current() reports the baked version, so the F10 settings bar's
+// appletRestartProgram. That form FAILED on hardware Dec 1 (tap-loop re-fly, step 5:
+// old title exited cleanly, Horizon error dialog, no new title started), and the
+// appletRestartProgram fallback PASSED the step-5 re-fly the same day (clean relaunch,
+// no error dialog), so Brandon chose the proven form Dec 1 and the real apply path
+// uses it now. Current() reports the baked version, so the F10 settings bar's
 // Update page appears, and the page's buttons drive the core. Everything is
 // menu-triggered (Brandon's locked rule): Start() only stores the core's config --
 // no check, no thread, no sockets at boot. Sockets, the download and the staged
@@ -21,7 +21,7 @@
 #include "aurora_events.h"  // ExitForAuroraWindowClose(): the clean shutdown route
 #include "self_updater.h"
 
-#include <switch.h>  // envHasNextLoad / envSetNextLoad (libnx runtime/env.h)
+#include <switch.h>  // appletRestartProgram (libnx services/applet.h)
 
 #include <cstdio>
 #include <cstdlib>
@@ -56,10 +56,6 @@ const std::string& CaCertPath() {
     return path;
 }
 
-// The chain-load target, in hbmenu's convention (full sdmc: path; the path form was
-// proven by SPM's hardware probe, not by argument).
-std::string NextLoadPath() { return "sdmc:" + InstallRoot() + "/no100f-nx.nro"; }
-
 // Brandon's locked rule, no exceptions (DESIGN.md §3): the updater may never write
 // UserData/ (saves, settings, caches, logs) or game/ (the player's own dump).
 const selfupd::FileRule kFileRules[] = {
@@ -67,12 +63,12 @@ const selfupd::FileRule kFileRules[] = {
     {"game/", selfupd::RuleMode::Deny},
 };
 
-// The restart offer. The chain-load fires ONLY when the player accepted the offer
+// The restart offer. The restart fires ONLY when the player accepted the offer
 // (Update tap at ReadyToApply sets g_restartRequested). Without an accepted restart
 // the applied update simply waits: the player relaunches by hand, or taps Update
 // again to restart now.
 bool g_restartRequested = false;  // the player accepted the offer (Update tap at ReadyToApply)
-bool g_chainLoadFired = false;    // the chain-load + shutdown already attempted for this apply
+bool g_restartFired = false;      // appletRestartProgram already attempted for this apply
 bool g_manualLogged = false;      // the applied-without-restart line, logged once
 
 // Post-apply observation, polled from GetState()/Install() on the menu's own cadence
@@ -87,31 +83,23 @@ void ObserveApplied() {
         }
         return;
     }
-    if (g_chainLoadFired) return;
-    g_chainLoadFired = true;
-    if (!envHasNextLoad()) {
-        // Launched outside hbloader: the apply still completed; there is no next-load
-        // buffer to chain through, so the player restarts the game by hand. The row
-        // keeps reading "restart to apply" (GetState stays ReadyToApply), which is
-        // exactly that instruction.
-        std::fprintf(stderr, "[updater] update applied; no next-load buffer, restart the game manually\n");
-        return;
-    }
-    const std::string path = NextLoadPath();
-    // argv is the path itself as the SINGLE token: the runtime throws on argc != 1.
-    // Nothing else, ever.
-    const Result rc = envSetNextLoad(path.c_str(), path.c_str());
+    if (g_restartFired) return;
+    g_restartFired = true;
+    std::fprintf(stderr, "[updater] update applied; restarting into the new version via appletRestartProgram\n");
+    std::fflush(stderr);
+    // appletRestartProgram(NULL, 0): no buffer. The buffer is UserChannel launch
+    // data, not argv, so it does not touch the argc==1 rule. Proven on this port by
+    // the step-5 re-fly (Dec 1, probe2 cade4865): clean exit, new pid, same title,
+    // no error dialog. The caller is expected to exit after a successful request;
+    // the applet service relaunches the title and the kernel reclaims this process.
+    const Result rc = appletRestartProgram(NULL, 0);
     if (R_FAILED(rc)) {
-        std::fprintf(stderr, "[updater] envSetNextLoad failed (rc 0x%x); staying in game, tap Update to retry\n", rc);
-        g_chainLoadFired = false;
+        std::fprintf(stderr, "[updater] appletRestartProgram failed (rc 0x%x); staying in game, tap Update to retry\n", rc);
+        g_restartFired = false;
         g_restartRequested = false;
         return;
     }
-    std::fprintf(stderr, "[updater] update applied; chain-loading %s\n", path.c_str());
-    std::fflush(stderr);
-    // The process's normal clean shutdown, the same route the guest-OS exit paths use:
-    // it ends the process through libnx's exit, which runs userAppExit() (debug server
-    // stop, guest window unmap, socket exit) before hbloader loads the target above.
+    std::fprintf(stderr, "[updater] appletRestartProgram rc 0x%x, exiting for the restart\n", rc);
     ExitForAuroraWindowClose();
 }
 
@@ -157,7 +145,7 @@ State GetState() {
     case selfupd::State::Failed: return State::Failed;
     case selfupd::State::ReadyToApply:
         // The core reports a completed apply as ReadyToApply + applied(); observing it
-        // here is what fires the chain-load, once. Before completion this is the
+        // here is what fires the restart, once. Before completion this is the
         // staged-and-validated state the bar offers as the restart tap.
         ObserveApplied();
         return State::ReadyToApply;
@@ -178,7 +166,7 @@ void Install() {
     case selfupd::State::UpToDate:
     case selfupd::State::Failed:
         g_restartRequested = false;
-        g_chainLoadFired = false;
+        g_restartFired = false;
         g_manualLogged = false;
         selfupd::request_check();  // auto_download chains a hit into the download
         break;
