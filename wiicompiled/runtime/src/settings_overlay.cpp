@@ -19,6 +19,9 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "controller_mapping_wizard.h"
 #include "input_bindings.h"
 #include "music_attenuation.h"
+#if defined(__SWITCH__)
+#include "updater.h"
+#endif
 #include "runtime_config.h"
 #include "display_settings.h"
 #include <dolphin/gx/GXAurora.h>
@@ -1903,16 +1906,16 @@ void CopyScreenshotToClipboard(std::filesystem::path file, void* owner) {
 
 // The settings board (F10): on the left a column of Resume, the pages as planks and Quit Game, the page's settings on
 // the right, and the keys + build ID at the bottom. With a controller: A opens a page, B goes back, LB / RB change the page.
-enum class Page { Video, Audio, Controls, LanPlay, Cheats, About };
+enum class Page { Video, Audio, Controls, LanPlay, Cheats, Update, About };
 struct PageItem {
     Page page;
     const char* label;
 };
 #if defined(__SWITCH__)
 // Switch: Cheats joins the list (the dev menu's edits; there is no keyboard for F8 here).
-constexpr std::array<PageItem, 6> kPages = {{
+constexpr std::array<PageItem, 7> kPages = {{
     {Page::Video, "Video"}, {Page::Audio, "Audio"}, {Page::Controls, "Controls"}, {Page::LanPlay, "LAN Play"},
-    {Page::Cheats, "Cheats"}, {Page::About, "About"},
+    {Page::Cheats, "Cheats"}, {Page::Update, "Update"}, {Page::About, "About"},
 }};
 #else
 constexpr std::array<PageItem, 5> kPages = {{
@@ -1992,6 +1995,47 @@ void DrawAboutPage() {
     }
 }
 
+#if defined(__SWITCH__)
+// The Update page (F10 bar, Switch only): the player-facing updater. The bar's
+// Draw() runs before every Aurora present, so this polls Updater::GetState() as
+// a cheap atomic snapshot; no invalidation plumbing. Help texts follow SPM's
+// proven rows, restyled for the button form (press, not tap).
+void DrawUpdatePage() {
+    using namespace OverlayTheme;
+    SectionTitle("Update");
+    if (Updater::Current().empty()) {
+        Hint("This build has no baked version, so there is nothing to check against yet.");
+        return;
+    }
+    using S = Updater::State;
+    const S st = Updater::GetState();
+    const std::string help =
+        st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
+      : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded and ready. Press Update to apply the update and restart into the new version now."
+      : st == S::Checking ? "Checking... Looking for a new version."
+      : st == S::Downloading ? "Downloading... Getting the new version."
+      : st == S::Verifying ? "Verifying... Checking the download before it is staged."
+      : st == S::Applying ? "Applying... Swapping in the new version files."
+      : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Press Update to check again."
+      : st == S::Failed ? "Couldn't connect - retry. Press Update to try again."
+                        : "Press Update to check for a new version.";
+    ImGui::Text("Current version %s", Updater::Current().c_str());
+    if (st == S::Available || st == S::ReadyToApply) {
+        ImGui::Text("Latest version %s", Updater::Latest().c_str());
+    }
+    if (ImGui::Button("Update")) {
+        Updater::Install();
+    }
+    if (st == S::ReadyToApply && !Updater::Applied()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Later")) {
+            Updater::DeclineRestart();
+        }
+    }
+    Hint(help.c_str());
+}
+#endif
+
 void DrawPage(Page page) {
     switch (page) {
     case Page::Video: DrawVideoSettings(); break;
@@ -2005,6 +2049,11 @@ void DrawPage(Page page) {
         break;
     case Page::LanPlay: DrawLanPlaySettings(); break;
     case Page::Cheats: no100f_devmenu::DrawCheats(); break;
+    case Page::Update:
+#if defined(__SWITCH__)
+        DrawUpdatePage();
+#endif
+        break;
     case Page::About: DrawAboutPage(); break;
     }
 }
@@ -2404,6 +2453,11 @@ void InitializeRuntimeSettings() noexcept {
     aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
     PADBlockInput(false);
     InputBindings::SetInputBlocked(false);
+#if defined(__SWITCH__)
+    // Inert at boot by design: Start() only stores the updater's config. No
+    // check, no thread, no sockets until the player taps Update on the bar.
+    Updater::Start();
+#endif
 }
 
 // The controller's Back / Select / Create button has no GameCube button, so the game never sees it: it opens and
