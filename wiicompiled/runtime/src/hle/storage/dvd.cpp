@@ -1404,10 +1404,12 @@ extern "C" int32_t DVDReadPrio_8015E834(uint32_t fileInfoPtr, uint32_t bufferPtr
     tempBuf.resize(requested, 0);
     uLength = requested;
     ApplyXboxText(entry, uOffset, tempBuf);
-    // A movie's first read (Bink header): note whether it is the credits, for the credits pill (settings_overlay).
+    // A movie's first read (Bink header): note whether it is the credits, for the credits pill (settings_overlay), and
+    // its name for the log's movie lines (vi.cpp).
     if (uOffset == 0 && uLength >= 3 && std::memcmp(tempBuf.data(), "BIK", 3) == 0) {
-        no100f_game_state::g_creditsMovie.store(no100f_game_state::IsCreditsMovie(entry.hostPath.filename().string()),
-                                                std::memory_order_relaxed);
+        const std::string movieName = entry.hostPath.filename().string();
+        no100f_game_state::g_creditsMovie.store(no100f_game_state::IsCreditsMovie(movieName), std::memory_order_relaxed);
+        no100f_game_state::SetLastMovieName(movieName);
     }
     // Skip intro: the boot logos and the intro movie report a single frame (Bink header, frame count at 0x08 and
     // 0x10), so the game's own player ends them at once. Only their first showing per launch (the title screen's
