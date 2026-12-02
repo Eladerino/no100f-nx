@@ -90,10 +90,16 @@ bool AudioBackend::EnsureInitializedLocked(uint32_t sampleRate, uint32_t channel
 
     // Which output the player got: the driver (pipewire, pulseaudio, alsa, wasapi, ...) and what the device runs at.
     // No device name: those can be personal ("<name>'s headphones").
-    SDL_AudioSpec deviceSpec{};
-    int deviceFrames = 0;
     // One fprintf per line: other threads log at the same time, and a C++ stream writes each << separately.
     const char* driver = SDL_GetCurrentAudioDriver();
+#if defined(__SWITCH__)
+    // SDL_GetAudioStreamDevice / SDL_GetAudioDeviceFormat are SDL 3.2+ APIs the
+    // Switch SDL shim (switch/sdl3_shim) does not provide, and the values feed
+    // only this log line, so on Switch log the driver alone.
+    RT_LOGF(RT_TAG_AUDIO, "output: SDL driver %s\n", driver ? driver : "?");
+#else
+    SDL_AudioSpec deviceSpec{};
+    int deviceFrames = 0;
     if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &deviceSpec, &deviceFrames)) {
         RT_LOGF(RT_TAG_AUDIO, "output: SDL driver %s, device %d Hz, %d channel(s), %d frames per buffer; game stream %u Hz%s\n",
                 driver ? driver : "?", deviceSpec.freq, deviceSpec.channels, deviceFrames, sampleRate,
@@ -101,6 +107,7 @@ bool AudioBackend::EnsureInitializedLocked(uint32_t sampleRate, uint32_t channel
     } else {
         RT_LOGF(RT_TAG_AUDIO, "output: SDL driver %s\n", driver ? driver : "?");
     }
+#endif
     m_failedInits = 0;
 
     m_stream = stream;
