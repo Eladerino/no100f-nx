@@ -1028,6 +1028,45 @@ void set_highlight(std::string_view name) noexcept {
 
 bool take_highlight_change() noexcept { return s_highlightChanged.exchange(false); }
 
+// Sharp font/icons: deferred past the logo phase, Switch only (H3, n8 diagnostic flight Dec 2 2026).
+// The game's font sheets upload at t~0.8 s, inside the logo phase, and the sharp redraw of one
+// 256x256 sheet costs ~393 ms on the Switch renderer thread (vs ~25 ms a sheet on desktop). That
+// one-time stall kills the logo-phase present relay: the guest stops calling GXEnableBreakPt after
+// 38 calls and parks on queue 0x802716E4, rescued 3 frames at a time by parkwatch. With sharp off
+// the same capture ran its front-end in flow (breakpt 1:1 to 5632, zero parkwatch cures, past the
+// 2802 wedge, no crash). So while the gate is closed the sheets upload unsharpened, exactly as
+// with sharp_font=false, and once it lifts the renderer drops its texture caches and the sheets
+// re-resolve sharp (one ~393 ms hitch, after the logo phase, on a healthy relay). Desktop keeps
+// its current behaviour: the stall is a Switch-speed problem, and the relay fragility is a
+// Switch-boot phenomenon.
+// The gate opens kSharpDeferDelay after the first texture upload (effectively boot): the logos
+// are done well inside that (THQ logo visible at T+23 s in the diagnostic flight; the intro movies
+// run at ~27 fps with no parks even with the stall present), with margin for cold-boot shader work.
+#if defined(__SWITCH__)
+constexpr std::chrono::seconds kSharpDeferDelay{90};
+#endif
+std::atomic<bool> s_sharpDeferred{false};       // a sharp/icon candidate was skipped while gated
+std::atomic<bool> s_sharpDeferLogged{false};    // the deferral was logged once
+std::atomic<bool> s_sharpArmedNotified{false};  // the arming was handed to the renderer once
+
+bool sharp_armed() noexcept {
+#if defined(__SWITCH__)
+  // First call is the first texture upload, effectively boot.
+  static const auto start = std::chrono::steady_clock::now();
+  return std::chrono::steady_clock::now() - start >= kSharpDeferDelay;
+#else
+  return true;
+#endif
+}
+
+bool take_sharp_armed_change() noexcept {
+  if (!s_sharpDeferred.load(std::memory_order_relaxed)) return false;
+  if (!sharp_armed()) return false;
+  if (s_sharpArmedNotified.exchange(true)) return false;
+  Log.info("Sharp font: logo phase passed, re-resolving deferred sheets sharp");
+  return true;
+}
+
 // Dev menu (F8): read the texture folders and packs again without restarting (files added, removed or edited). The dev
 // menu runs on the game's thread and the index is read on the renderer's, so request_reload only raises a flag and
 // take_reload does the work there, before a draw resolves its textures.
@@ -1280,13 +1319,33 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj, const GXTlut
   if (sharpCandidate && (path == nullptr || path->builtIn)) {
     if (const auto hash = drawn_tlut_hash(obj, *tlut);
         hash.has_value() && sharp_font::is_font_sheet(obj.width(), obj.height(), obj.format(), *hash)) {
-      key.tlutHash = *hash;
-      sharp = true;
+      if (sharp_armed()) {
+        key.tlutHash = *hash;
+        sharp = true;
+      } else {
+        // Deferred past the logo phase: the sheet uploads unsharpened, exactly as with
+        // sharp_font=false, and re-resolves sharp once take_sharp_armed_change() fires
+        // (gx.cpp drops the static texture caches then). Nothing is cached for it here,
+        // so the re-resolution picks the sharp path up cleanly.
+        s_sharpDeferred.store(true, std::memory_order_relaxed);
+        if (!s_sharpDeferLogged.exchange(true)) {
+          Log.info("Sharp font: deferred past the logo phase; this sheet uploads unsharpened for now");
+        }
+      }
     }
   }
   // Sharp icons: only where no replacement file exists (HD textures off, or a texture the pack doesn't have).
-  const bool icon = !sharp && path == nullptr && iconCandidate &&
+  // Same logo-phase deferral as the font: icons first load with the menu, but the gate costs nothing
+  // once open and keeps a slow first menu load from stalling the same way.
+  const bool isIcon = path == nullptr && iconCandidate &&
                     sharp_font::is_flat_icon(obj.width(), obj.height(), obj.format(), key.textureHash);
+  const bool icon = !sharp && isIcon && sharp_armed();
+  if (!sharp && isIcon && !sharp_armed()) {
+    s_sharpDeferred.store(true, std::memory_order_relaxed);
+    if (!s_sharpDeferLogged.exchange(true)) {
+      Log.info("Sharp font: deferred past the logo phase; this icon uploads unsharpened for now");
+    }
+  }
   // Find (dev menu): any texture turns magenta, not only one with a replacement file.
   if (s_highlightOn.load(std::memory_order_relaxed) && is_highlighted(key)) {
     if (path != nullptr && !sharp && !icon) note_used_replacement(key);

@@ -41,6 +41,10 @@ void reset_used() noexcept;
 // cached textures so find_replacement runs again.
 void set_highlight(std::string_view name) noexcept;
 bool take_highlight_change() noexcept;
+// Sharp font/icons (Switch): the first sharp redraw is deferred past the logo phase (see
+// texture_replacement.cpp). take_sharp_armed_change returns true once when the deferral lifts:
+// the caller must drop its cached textures so the deferred sheets re-resolve sharp.
+bool take_sharp_armed_change() noexcept;
 // Dev menu (F8): read the texture folders and packs again (any thread). take_reload, on the renderer's thread before
 // textures are resolved, does it and returns true once: the caller must then drop its cached textures.
 void request_reload() noexcept;
