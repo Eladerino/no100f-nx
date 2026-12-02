@@ -537,10 +537,13 @@ useful:
 
 - **What a player's log tells you**: `[audio] output:` (SDL audio driver and device format). The dev
   menu's `stall` and `crash` commands (`game-logic-debug` skill) make a freeze or a crash happen on
-  purpose. The player's home folder is written as `~` (Linux, macOS) or `%USERPROFILE%` (Windows) in
-  `console.log` and the crash files, so their user name stays out of what they send
-  (`runtime/include/log_privacy.h`, tested by `recomp_log_privacy_tests`); the copy on the terminal
-  (stderr) keeps the real paths.
+  purpose. A run that ended normally finishes with `process transcript ended: <how>` (window closed,
+  the game reset, an error it reported); a log without that line and without a `crash_*.txt` was
+  ended from outside: killed, out of memory, or power lost. The player's home folder is written as
+  `~` (Linux, macOS) or `%USERPROFILE%` (Windows; under Wine or Proton the Linux home,
+  `Z:\home\<name>`, becomes `~` too) in `console.log` and the crash files, so their user name stays
+  out of what they send (`runtime/include/log_privacy.h`, tested by `recomp_log_privacy_tests`); the
+  copy on the terminal (stderr) keeps the real paths.
 - **Logs**: `Play\UserData\Logs\<time>\console.log`; the newest one shows which level files load (`[dvdread] ...
   xNNN.HIP`). Runtime messages (`RT_LOGF`) go to stderr: launch with
   `Start-Process "Play\FrightWorks Game.exe" -WorkingDirectory Play -RedirectStandardError err.txt`.
