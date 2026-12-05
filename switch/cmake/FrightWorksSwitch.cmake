@@ -67,7 +67,7 @@ set(FW_SWITCH_IMGUI_DIR "" CACHE PATH
 # the baked version the updater compares against (FW_BAKED_VERSION). The value is
 # set at release-cut time; "0.0.1" is the existing literal, kept so the mechanism
 # is proven before any release is tagged.
-set(FW_SWITCH_VERSION "0.1.1" CACHE STRING "Switch: NACP version and baked updater version")
+set(FW_SWITCH_VERSION "0.1.2" CACHE STRING "Switch: NACP version and baked updater version")
 
 set(DEVKITPRO_ROOT "$ENV{DEVKITPRO}" CACHE PATH "devkitPro installation root")
 if(NOT DEVKITPRO_ROOT)
