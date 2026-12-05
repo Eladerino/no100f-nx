@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -501,94 +502,27 @@ extern "C" bool fw_switch_exiting(void) __attribute__((weak));
 static uint32_t GxPresentedFramesLocal() { return s_presentedXfbFrames.load(std::memory_order_relaxed); }
 static uint32_t (*const g_gxFramesFn)() = &GxPresentedFramesLocal;
 
-// Executor safepoint (SAFEPOINT-DESIGN, Nov 17, 2026; Route B proving
-// build): the junction wait (JUNCTION-CALLBACK-DESIGN J3) is a guest
-// thread spinning in a call-free poll on a callback-maintained flag, and
-// every foreign-thread delivery of the callbacks it waits for is
-// convicted of planting the wild heap cell 0x389dfff4 (v1, v2, burst,
-// probe - F-J1). The one executor the evidence has never touched is the
-// spinner itself. Route B hand-emits a check at the two call-free
-// back-edges of the convicted poll (guest func_800D8164, shard_9e6d: the
-// wait-clear cycle at 0x800D859C and the wait-set cycle at 0x800D85B4):
-//     if (GuestSafepointRequested()) GuestSafepointServe(ctx, <target>);
-// immediately before each loop's goto. No register write-back or reload
-// brackets the call (study S1): the delivery entries seed their private
-// callback context from the ambient ctx's r1/r2/r13/FP mode, which are
-// ABI-invariant inside a function body, and the spinner's remaining
-// registers are host locals an ordinary host call preserves.
-// The gate lives in the stall-service thread (below): it replicates the
-// probe's gate and, on completion, sets the request atomic and records
-// the episode bases - it delivers nothing itself (the count mode's
-// discipline). The handler below runs the probe's dose programme from
-// the spinner's own code, under the deferred-callback scope, so a wake
-// and everything it releases are strictly ordered after the delivery on
-// the one thread that was already executing guest code (study S2/S4).
-// Armed by dk_diag safepoint (SCOOBY_SAFEPOINT, plumbed from
-// switch/deko/device.cpp). Unarmed, the gate never sets the request and
-// the handler never runs; the emitted checks remain compiled into the
-// shard regardless (one relaxed atomic load + one predicted branch per
-// poll-loop iteration), which the build log states plainly.
-// Route B-2 (Nov 17, 2026): spinwatch named the junction spinner -
-// func_800D875C, a calibrated delay loop on stream counter 0x80271024,
-// spinning inside AdvanceRetrace's pre-callback housekeeping chain
-// (SPINWATCH2-BOOT-LOG). Checks now also sit at the two delay loops'
-// back-edges (func_800D875C inner 0x800D8784 / outer 0x800D877C,
-// func_800D85EC inner 0x800D86AC / outer 0x800D86A0 - each serve target
-// is its branch's own goto target, the as-built rule). A trip there
-// reads the retrace guard SET, so the dose programme is guard-aware
-// (fw-legality-delayloop): audio-first while the guard stands (the
-// audio poll is the only class that can advance the stream counter),
-// retrace doses held unspent and uncounted until a guard-clear serve,
-// and a polls-exhausted guard-set close records the retrace class as
-// GUARD-BLOCKED/untested rather than F-SP2. The witness set gains the
-// stream counter and the op counter: the counter advancing is the
-// delay loops' release, attributable to the dose that caused it.
-// Route B-3 (Nov 18, 2026): episode re-arm. The B-2 proving boot woke
-// its spinner on dose 1 - and the released chain wedged again ~2 s
-// later at the chain's next callback-maintained wait, refused by the
-// one-episode-per-boot rule (B2-BOOT-LOG). Policy only; the mechanism
-// is unchanged: after an episode closes (wake, no-wake, guard-blocked
-// close) the gate returns to watching, and a new episode opens only
-// on a FRESH silence window - the gate's conditions re-evaluated, the
-// episode bases recorded at that open, the feeders frozen together
-// for the gate's >= 2 s silence. Per-episode dose counters reset at
-// each open (the handler keys its dose machine off the gate's episode
-// number); the per-episode caps (8 pairs / 16 polls) are unchanged.
-// Boot cap: at most 16 episodes; the close of the 16th logs the cap
-// line and dosing stops for the boot. Spinwatch's shot re-arms with
-// the gate (one shot per episode), so every wedge is named. The
-// permanent stops are unchanged: a heapwatch trip suppresses all
-// dosing for the boot, and the refusal conditions stand.
-// Route B-4 (Nov 18, 2026): dose-depth continuation. The B-3 proving
-// boot ran sixteen episodes, every one a dose-1 wake on the counter
-// witness - and the counter reached only 80 of the delay's 140 ticks
-// (B3-BOOT-LOG): the wedge is ONE delay loop (func_800D875C),
-// re-entered per delivered retrace, and the wake check was closing
-// the episode on the first tick movement, buying one retrace per
-// ~2 s silence window. Now, when a dose's wake witness is the stream
-// counter specifically and frames remain frozen at the post-dose
-// observation, the episode does NOT close: the handler stays in the
-// episode and keeps delivering pairs at the programme's >= 1 s
-// observation spacing (never the 100 ms multiplicity rate),
-// re-witnessing after each dose, until frames advance (a wake, as
-// before), a dose moves nothing (the continuation ends and the
-// standard programme proceeds from that point), or the per-episode
-// pair cap is reached with the counter still short (a distinct
-// dose-depth cap close). Counter movement seen between doses in
-// continuation (a released pass feeding the delay) is likewise not
-// a wake; the counter witness base re-bases so each dose is measured
-// on its own movement. The continuation delivers pairs only: a
-// guard-set serve holds the pair unspent and uncounted, per the
-// Route B-2 rule, and the continuation waits for a guard-clear
-// serve. The boot cap rises to 32 episodes as a backstop; the caps
-// per episode (8 pairs / 16 polls) are unchanged.
-// One epoch for every [safepoint] handler line's t= field (the
-// DispWatchElapsedMs convention; the gate's lines use the service
-// thread's own epoch, as the probe's do).
-static long long SafepointElapsedMs() {
-    static const Clock::time_point epoch = Clock::now();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - epoch).count();
-}
+// Retrace-due interrupt delivery (N8RD-DESIGN, Dec 4, 2026; replaces the
+// Route B dose). The load wedge is a guest thread spinning in a poll on a
+// callback-maintained flag (func_800D8164, flag 0x80271020) or in a
+// calibrated delay loop on the stream counter (func_800D875C / func_800D85EC,
+// counter 0x80271024), with no pull point inside the spin. The dose proved
+// a delivered retrace clears the flag (27/27 x 3 flights) and feeds the
+// delay (+4 per retrace), but at a 2 s silence latency it loads in ~20 min.
+// This replaces the pull point with an interrupt: a host timer sets the
+// retraceDue atomic every VI interval (16,666 us); the emitted check at
+// each convicted back-edge claims it (GuestRetraceDue, claim-on-test) and
+// serves one due retrace through the existing ProcessRetracesDeferred(1)
+// entry, or one audio poll while the retrace guard is held. No episodes,
+// no silence gate, no cap. The serve fires during normal execution
+// whenever the guest is inside a convicted loop at a due instant - which
+// is what the hardware does (a VI interrupt preempts the poll at 60 Hz).
+// The due atomic is only a hint: AdvanceDueRetraces re-checks the
+// wall-clock due test, so a stale or early hint costs at most a no-op
+// serve, and every real delivery clears the hint, so the retrace count
+// is conserved. Checks are emitted only at the seven convicted sites
+// (translator allowlist, N8RD §4.1); the flag is never written by the
+// host (it is a mutex).
 // The gate's spinner: the guest main thread (the park machinery's
 // kParkMainThreadAddr in the service thread; the record address is the
 // identity the handler checks GetCurrentGuestThread() against).
@@ -600,25 +534,61 @@ constexpr uint32_t kSafepointFlagAddr = 0x80271020u;
 // witness words; same addresses the spinwatch block reads below).
 constexpr uint32_t kSafepointCounterAddr = 0x80271024u;
 constexpr uint32_t kSafepointOpCounterAddr = 0x8027101Cu;
-// Boot cap on safepoint episodes (Route B-3; raised 16 -> 32 by
-// Route B-4 as a backstop behind dose-depth continuation): the gate
-// opens at most this many episodes per boot, then dosing stops.
-constexpr uint32_t kSafepointMaxEpisodes = 32u;
-// Request + episode state shared between the gate (service thread, the
-// only writer of the bases, the episode number and the request) and the
-// handler (scheduler thread, the only writer of the close). The handler
-// clears the request exactly once, at the episode's close; the gate
-// watches for the close and re-arms (Route B-3), storing the next
-// episode's number below before it sets that episode's request.
-static std::atomic<bool> s_safepointRequested{false};
-static std::atomic<bool> s_safepointSuppressed{false};  // heapwatch trip: never serve again this boot
-static std::atomic<uint32_t> s_safepointBaseFrames{0};
-static std::atomic<uint32_t> s_safepointBaseEnqueues{0};
-static std::atomic<uint32_t> s_safepointBaseFlag{0};
-static std::atomic<uint32_t> s_safepointEpisode{0};  // current episode number (1-based once the gate opens one)
-extern "C" bool GuestSafepointRequested() {
-    return s_safepointRequested.load(std::memory_order_acquire);
+// Retrace-due hint (N8RD §2/§9.2): a host timer sets this atomic every VI
+// interval (16,666 us); the emitted check at each convicted back-edge
+// claims it (claim-on-test, so at most one trip per due interval can
+// serve, globally). DetClock mode stays delivery-free. The atomic is only
+// a hint: AdvanceDueRetraces re-checks the wall-clock due test, so a stale
+// or early hint costs at most a no-op serve. Every real retrace delivery
+// clears it (AdvanceRetrace, beside the count increment), so the retrace
+// count is conserved.
+static std::atomic<bool> s_retraceDue{false};
+extern "C" bool GuestRetraceDue() {
+    if (DetClock::Enabled()) return false;
+    return s_retraceDue.exchange(false, std::memory_order_acq_rel);
 }
+// Retrace-due serve counters (N8RD §9.4): totals for the flight's R-3/R-6
+// readouts, printed at the 30 s / 60 s watchdog dumps and at exit
+// (RetraceDuePrintCounters). The per-target trip map counts every tripped
+// target, convicted or not - it names the next site if a future wedge
+// lands elsewhere (§4.4). Trips are noted from Serve only (the scheduler
+// fiber); the map is read under its mutex by the print function.
+static std::atomic<uint64_t> s_rdServes{0};
+static std::atomic<uint64_t> s_rdRetrace{0};
+static std::atomic<uint64_t> s_rdAudio{0};
+static std::atomic<uint64_t> s_rdGuardSet{0};
+static std::atomic<uint64_t> s_rdRefusedInt{0};
+static std::atomic<uint64_t> s_rdRefusedHeap{0};
+static std::atomic<uint64_t> s_rdNoop{0};
+static std::atomic<uint64_t> s_rdTripsIgnored{0};
+static std::mutex s_rdTripsMutex;
+static std::map<uint32_t, uint64_t> s_rdTrips;
+static void RetraceDueNoteTrip(uint32_t target) {
+    std::lock_guard<std::mutex> lock(s_rdTripsMutex);
+    ++s_rdTrips[target];
+}
+extern "C" void RetraceDuePrintCounters() {
+    std::map<uint32_t, uint64_t> trips;
+    {
+        std::lock_guard<std::mutex> lock(s_rdTripsMutex);
+        trips = s_rdTrips;
+    }
+    RT_LOGF(RT_TAG_VI,
+            "[retrace-due] counters serves=%llu retrace=%llu audio=%llu guard_set=%llu refused_int=%llu refused_heap=%llu noop=%llu trips_ignored=%llu\n",
+            static_cast<unsigned long long>(s_rdServes.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdRetrace.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdAudio.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdGuardSet.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdRefusedInt.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdRefusedHeap.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdNoop.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(s_rdTripsIgnored.load(std::memory_order_relaxed)));
+    for (const auto& [target, count] : trips) {
+        RT_LOGF(RT_TAG_VI, "[retrace-due] trips target=0x%08X count=%llu\n",
+                target, static_cast<unsigned long long>(count));
+    }
+}
+
 // One full safepoint snapshot: the four feeders plus the J3 flag and the
 // display-sync words, read host-side only (the probe's probeSample set).
 struct SafepointSnap {
@@ -641,365 +611,100 @@ static SafepointSnap SafepointSample() {
     s.sync = OS_HLE_TraceWakeReadSync();
     return s;
 }
-// Close the episode from the handler side: drop the request so the
-// emitted checks go quiet, whatever the close reason.
-static void SafepointCloseEpisode() {
-    s_safepointRequested.store(false, std::memory_order_release);
-}
 extern "C" void GuestSafepointServe(CpuContext* ctx, uint32_t backEdgeTarget) {
     (void)ctx;  // the delivery entries seed from the ambient context themselves (study S1)
-    // A callback that itself enters a call-free spin while a dose is in
-    // flight must not nest a second dose inside the first (study S4's one
-    // new guard). The deferred-callback counter the dose runs under is a
-    // count, re-entrant by design; this flag guards the dose machine.
+    // A callback that itself enters a call-free spin while a serve is in
+    // flight must not nest a second serve inside the first (study S4's one
+    // new guard). The deferred-callback counter the serve runs under is a
+    // count, re-entrant by design; this flag guards the serve machine.
     static thread_local bool inDelivery = false;
     if (inDelivery) {
         return;
     }
-    if (!s_safepointRequested.load(std::memory_order_acquire)) {
-        return;  // stale trip: the episode already closed
-    }
-    // Identity (study S3): the tripping thread must be the gate's
-    // spinner, and (proving build) the back-edge must be one of the
-    // convicted cycles - the 8164 flag poll's pair, or a delay loop's
-    // back-edge (Route B-2). Anything else is logged once, and the
-    // request stands for the real spinner.
-    static std::atomic<bool> wrongThreadLogged{false};
+    // Every trip is counted, convicted or not (§9.4): the per-target map
+    // names the next site if a future wedge lands elsewhere (§4.4).
+    RetraceDueNoteTrip(backEdgeTarget);
+    // Identity (study S3): the tripping thread must be the gate's spinner,
+    // and the back-edge must be one of the seven convicted targets (§4.1).
+    // Anything else is counted and logged, and the serve returns: there is
+    // no request to preserve, so the next due tick retries.
     const uint32_t currentThread = Fiber::GuestFiberManager::GetCurrentGuestThread();
     if (currentThread != kSafepointSpinnerThread) {
-        if (!wrongThreadLogged.exchange(true, std::memory_order_relaxed)) {
-            RT_LOGF(RT_TAG_VI,
-                    "[safepoint] trip ignored: thread=0x%08X target=0x%08X (not the gate's spinner)\n",
-                    currentThread, backEdgeTarget);
-        }
+        s_rdTripsIgnored.fetch_add(1, std::memory_order_relaxed);
+        RT_LOGF(RT_TAG_VI,
+                "[retrace-due] refused target=0x%08X reason=wrong-thread\n",
+                backEdgeTarget);
         return;
     }
-    static std::atomic<bool> wrongTargetLogged{false};
     if (backEdgeTarget != 0x800D859Cu && backEdgeTarget != 0x800D85B4u &&
         backEdgeTarget != 0x800D8784u && backEdgeTarget != 0x800D877Cu &&
-        backEdgeTarget != 0x800D86ACu && backEdgeTarget != 0x800D86A0u) {
-        if (!wrongTargetLogged.exchange(true, std::memory_order_relaxed)) {
-            RT_LOGF(RT_TAG_VI,
-                    "[safepoint] trip ignored: target=0x%08X (not a convicted poll cycle)\n",
-                    backEdgeTarget);
-        }
-        return;
-    }
-    // Dose machine state. Only the spinner's own trips reach here, on
-    // the one scheduler thread, so plain statics are single-threaded
-    // state. Phases mirror the probe's: 0 awaiting dose 1, 1 observing
-    // after dose 1, 2 observing after dose 2, 3 capped multiplicity.
-    static int spPhase = 0;
-    static uint32_t spPairs = 0, spPolls = 0;  // cumulative deliveries this episode
-    static uint32_t spDose = 0;                // dose number of the latest delivery (1, 2 or 3)
-    static Clock::time_point spLastDose{};     // host time of the latest delivery
-    static Clock::time_point spLastSample{};   // last witness sample (10 ms throttle)
-    static Clock::time_point spLastSummary{};  // last 1 s observation summary
-    static bool spHaveSample = false;
-    static bool spSawGuardClear = false;   // a dose-decision serve read the retrace guard clear
-    static bool spHoldLogged = false;      // the polls-capped hold line (once)
-    static bool spDepthContinue = false;   // Route B-4: dose-depth continuation is feeding the delay loop
-    static uint32_t spBaseCounter = 0, spBaseOpCounter = 0;  // handler-side bases for the B-2 witness words
-    static bool spHaveBase = false;
-    static uint32_t spEpisodeServed = 0;  // episode the dose machine's state belongs to
-    // Route B-3: a fresh episode restarts the dose machine from zero -
-    // per-episode counters, phase, guard/hold latches and handler-side
-    // bases reset on the first serve of each new episode. The gate
-    // stores the episode number before it sets the request, so the
-    // first trip of an episode always observes the new number.
-    const uint32_t spEpisode = s_safepointEpisode.load(std::memory_order_relaxed);
-    if (spEpisode != spEpisodeServed) {
-        spEpisodeServed = spEpisode;
-        spPhase = 0;
-        spPairs = 0;
-        spPolls = 0;
-        spDose = 0;
-        spHaveSample = false;
-        spSawGuardClear = false;
-        spHoldLogged = false;
-        spDepthContinue = false;
-        spHaveBase = false;
-    }
-    const auto now = Clock::now();
-    // Stop checks before anything else: a canary trip suppresses the
-    // safepoint permanently for the boot (the probe's abort, mirrored);
-    // process exit closes the episode. Neither ever delivers again.
-    if (HeapWatchTripped() || s_safepointSuppressed.load(std::memory_order_relaxed)) {
-        s_safepointSuppressed.store(true, std::memory_order_relaxed);
-        RT_LOGF(RT_TAG_VI, "[safepoint] abort: heapwatch trip ep=%u dose=%u pairs=%u polls=%u\n",
-                spEpisodeServed, spDose, spPairs, spPolls);
-        SafepointCloseEpisode();
-        return;
-    }
-    if (fw_switch_exiting && fw_switch_exiting()) {
-        RT_LOGF(RT_TAG_VI, "[safepoint] closed: process exiting\n");
-        SafepointCloseEpisode();
-        return;
-    }
-    // Witness sampling, throttled to 10 ms of host time: the handler is
-    // entered at spin rate while the request stands, and sampling the VI
-    // lock on every trip would contend with the scheduler for no
-    // information - every timescale in the programme (100 ms rate limit,
-    // 1 s observation windows) is far above the throttle, and the loop's
-    // own flag re-read sees a release the instant the handler returns.
-    // The post-dose sample below always runs.
-    if (spHaveSample && now - spLastSample < std::chrono::milliseconds(10)) {
-        return;
-    }
-    spHaveSample = true;
-    spLastSample = now;
-    const SafepointSnap s = SafepointSample();
-    if (!spHaveBase) {
-        spHaveBase = true;
-        spBaseCounter = s.counter;
-        spBaseOpCounter = s.opCounter;
-    }
-    // The retrace guard at this serve (fw-legality-delayloop): a trip
-    // from a delay loop fires inside AdvanceRetrace's own callback
-    // chain and reads the guard set; the dose programme below is
-    // chosen by it.
-    const bool spGuardSet = VI_HLE_IsAdvancingRetrace();
-    // Wake witnesses, against the gate's episode bases (the probe's
-    // three): frames, enqueues, the J3 flag. Movement seen before a dose
-    // is the wake-before-dose (the F-J3 shape, benign here: the guest
-    // released itself); movement after a dose attributes to that dose.
-    const char* spWitness = nullptr;
-    bool spWitnessIsCounter = false;
-    if (s.frames != s_safepointBaseFrames.load(std::memory_order_relaxed)) {
-        spWitness = "frames";
-    } else if (s.enqueues != s_safepointBaseEnqueues.load(std::memory_order_relaxed)) {
-        spWitness = "enqueues";
-    } else if (s.flag != s_safepointBaseFlag.load(std::memory_order_relaxed)) {
-        spWitness = "flag";
-    } else if (s.counter != spBaseCounter) {
-        spWitness = "counter71024";
-        spWitnessIsCounter = true;
-    } else if (s.opCounter != spBaseOpCounter) {
-        spWitness = "op7101C";
-    }
-    if (spWitness && spDepthContinue && spWitnessIsCounter) {
-        // Route B-4: in dose-depth continuation, counter movement with
-        // frames still frozen (frames is the chain's first witness and
-        // did not fire) is the delay being fed between doses - a
-        // released pass - not a wake. Re-base so the next dose is
-        // measured on its own movement, and fall through to the dose
-        // decisions below.
-        spBaseCounter = s.counter;
-        spWitness = nullptr;
-    }
-    if (spWitness) {
-        if (spDose == 0) {
-            RT_LOGF(RT_TAG_VI,
-                    "[safepoint] wake-before-dose ep=%u witness=%s frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u counter71024=%u op7101C=%u\n",
-                    spEpisodeServed, spWitness, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
-                    s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch, s.counter, s.opCounter);
-        } else {
-            RT_LOGF(RT_TAG_VI,
-                    "[safepoint] wake ep=%u dose=%u witness=%s pairs=%u polls=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u counter71024=%u op7101C=%u\n",
-                    spEpisodeServed, spDose, spWitness, spPairs, spPolls, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
-                    s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch, s.counter, s.opCounter);
-        }
-        SafepointCloseEpisode();
-        return;
-    }
-    // Observation summaries, 1 s cadence (the probe's obs lines).
-    if (spDose != 0 && now - spLastSummary >= std::chrono::seconds(1)) {
-        spLastSummary = now;
+        backEdgeTarget != 0x800D86ACu && backEdgeTarget != 0x800D86A0u &&
+        backEdgeTarget != 0x800D851Cu) {
+        s_rdTripsIgnored.fetch_add(1, std::memory_order_relaxed);
         RT_LOGF(RT_TAG_VI,
-                "[safepoint] obs t=%lldms ep=%u dose=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u counter71024=%u op7101C=%u\n",
-                SafepointElapsedMs(), spEpisodeServed, spDose, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
-                s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch, s.counter, s.opCounter);
-    }
-    // Dose decisions, guard-aware (Route B-2; fw-legality-delayloop).
-    // A guard-clear serve runs the probe's programme as built: dose 1
-    // fires on the first trip that reaches here (a retrace pair), dose
-    // 2 after a >= 1 s observation (an audio poll), then dose 3 one
-    // delivery per >= 100 ms (the study's rate limit), pairs first to
-    // the cumulative 8, then polls to 16 (doses 1-2 count toward the
-    // caps, as in the probe). Alarms are excluded, matching the probe:
-    // the junction's alarm queue was empty in every observation.
-    // A guard-set serve fired inside AdvanceRetrace's own callback
-    // chain (the delay loops' context): a retrace pair there is a
-    // provable no-op under the re-entry guard, so it is HELD UNSPENT -
-    // never attempted, never counted - and the serve delivers an audio
-    // poll instead (the only class that can advance the delay loops'
-    // stream counter). Multiplicity in a guard-set context is polls
-    // only; if a later serve reads the guard clear, the standard
-    // programme resumes from the counters as they stand.
-    bool deliver = false;
-    bool retraceClass = false;
-    uint32_t thisDose = 0;
-    if (!spGuardSet) {
-        spSawGuardClear = true;
-    }
-    // Route B-4: a continuation delivery does not advance the standard
-    // programme's phase - if the continuation ends (a dose moves
-    // nothing), the programme proceeds from the phase as it stands.
-    const bool depthDelivery = spDepthContinue;
-    if (spDepthContinue) {
-        // Dose-depth continuation (Route B-4): the last dose fed the
-        // delay loop and the guest is still frozen, so the episode
-        // stays open and keeps delivering pairs at the programme's
-        // >= 1 s observation spacing, bounded by the per-episode pair
-        // cap. A guard-set serve holds the pair unspent and uncounted
-        // (the Route B-2 rule); the continuation waits for a
-        // guard-clear serve.
-        if (spPairs >= 8) {
-            RT_LOGF(RT_TAG_VI, "[safepoint] ep=%u dose-depth cap: counter71024=%u frames frozen\n",
-                    spEpisodeServed, s.counter);
-            SafepointCloseEpisode();
-            return;
-        }
-        if (!spGuardSet && now - spLastDose >= std::chrono::seconds(1)) {
-            deliver = true; thisDose = spDose + 1; retraceClass = true;
-        }
-    } else if (spPhase == 0) {
-        deliver = true; thisDose = 1;
-        retraceClass = !spGuardSet;
-    } else if (spPhase == 1) {
-        if (now - spLastDose >= std::chrono::seconds(1)) {
-            deliver = true; thisDose = 2;
-            // The standard dose 2 is the audio poll. If dose 1 was
-            // spent as a guard-set poll (pairs still 0), the pair the
-            // programme leads with is still owed: a guard-clear serve
-            // delivers it here, and the programme resumes.
-            retraceClass = !spGuardSet && spPairs == 0 && spPolls != 0;
-        }
-    } else if (spPhase == 2) {
-        if (now - spLastDose >= std::chrono::seconds(1)) {
-            spPhase = 3;  // multiplicity begins on this same trip (below)
-        }
-    }
-    if (!spDepthContinue && spPhase == 3 && now - spLastDose >= std::chrono::milliseconds(100)) {
-        if (spPairs >= 8 && spPolls >= 16) {
-            // Full dose, no wake: F-SP2's shape (both classes tested).
-            // The episode closes; the gate re-arms on a fresh silence
-            // window (Route B-3).
-            RT_LOGF(RT_TAG_VI, "[safepoint] no-wake at full dose ep=%u pairs=%u polls=%u\n", spEpisodeServed, spPairs, spPolls);
-            SafepointCloseEpisode();
-            return;
-        }
-        if (spPolls >= 16 && spPairs == 0 && !spSawGuardClear) {
-            // Polls exhausted with the guard set throughout: the
-            // retrace class was never testable in this episode, so the
-            // close records it GUARD-BLOCKED/untested - F-SP2 must not
-            // be claimable against an untested class.
-            RT_LOGF(RT_TAG_VI,
-                    "[safepoint] no-wake: retrace class guard-blocked (untested) ep=%u pairs=%u polls=%u\n",
-                    spEpisodeServed, spPairs, spPolls);
-            SafepointCloseEpisode();
-            return;
-        }
-        if (spGuardSet) {
-            if (spPolls < 16) {
-                deliver = true; thisDose = 3; retraceClass = false;
-            } else if (!spHoldLogged) {
-                // Polls capped, pairs still owed, guard still set:
-                // hold for a guard-clear serve (no delivery, no close).
-                spHoldLogged = true;
-                RT_LOGF(RT_TAG_VI,
-                        "[safepoint] polls capped ep=%u pairs=%u polls=%u: pairs held for a guard-clear serve\n",
-                        spEpisodeServed, spPairs, spPolls);
-            }
-        } else {
-            deliver = true; thisDose = 3;
-            retraceClass = spPairs < 8;
-        }
-    }
-    if (!deliver) {
+                "[retrace-due] refused target=0x%08X reason=wrong-target\n",
+                backEdgeTarget);
         return;
     }
     // Refuse at the delivery point if interrupts are disabled: the
-    // delivery entries early-return on that anyway (hardware would pend,
-    // and the guest's re-enable edge delivers through the existing path),
-    // so the episode closes rather than spending doses into a no-op.
+    // delivery entries early-return on that anyway, and the guest's
+    // re-enable edge delivers the pending work itself (§6). No episode
+    // to close; the next due tick retries.
     if (!OS_HLE_InterruptsEnabled()) {
+        s_rdRefusedInt.fetch_add(1, std::memory_order_relaxed);
         RT_LOGF(RT_TAG_VI,
-                "[safepoint] refused: interrupts disabled ep=%u dose=%u pairs=%u polls=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u counter71024=%u op7101C=%u\n",
-                spEpisodeServed, thisDose, spPairs, spPolls, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
-                s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch, s.counter, s.opCounter);
-        SafepointCloseEpisode();
+                "[retrace-due] refused target=0x%08X reason=interrupts-disabled\n",
+                backEdgeTarget);
         return;
     }
-    // Deliver one dose, under the deferred-callback scope (the seam
+    // The heapwatch canary still stops delivery while tripped (§3.1 step 4).
+    if (HeapWatchTripped()) {
+        s_rdRefusedHeap.fetch_add(1, std::memory_order_relaxed);
+        RT_LOGF(RT_TAG_VI,
+                "[retrace-due] refused target=0x%08X reason=heapwatch-tripped\n",
+                backEdgeTarget);
+        return;
+    }
+    // Guard read chooses the delivery class (§3.1 step 5, §5.2): guard
+    // clear -> retrace; guard set -> audio (the retrace class is a
+    // provable no-op while the guard is held).
+    const bool spGuardSet = VI_HLE_IsAdvancingRetrace();
+    if (spGuardSet) {
+        s_rdGuardSet.fetch_add(1, std::memory_order_relaxed);
+    }
+    const SafepointSnap pre = SafepointSample();
+    // Deliver one serve, under the deferred-callback scope (the seam
     // pass's discipline): no fiber switch can occur inside, and wake
     // effects land as pending-mask state the guest honours at its own
-    // next switch point. The entries themselves also hold the scope; the
-    // counter is a count, re-entrant by design.
-    const SafepointSnap pre = s;
+    // next switch point.
     inDelivery = true;
     OS_HLE_BeginDeferredGuestCallbacks();
-    if (retraceClass) {
+    if (!spGuardSet) {
         VI_HLE_ProcessRetracesDeferred(1);
-        ++spPairs;
     } else {
         Audio_HLE_PollDeferred();
-        ++spPolls;
     }
     OS_HLE_EndDeferredGuestCallbacks();
     inDelivery = false;
-    spDose = thisDose;
-    spLastDose = now;
-    if (!depthDelivery) {
-        if (spPhase == 0) {
-            spPhase = 1;
-        } else if (spPhase == 1) {
-            spPhase = 2;
-        }
-    }
     const SafepointSnap post = SafepointSample();
+    s_rdServes.fetch_add(1, std::memory_order_relaxed);
+    if (!spGuardSet) {
+        s_rdRetrace.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        s_rdAudio.fetch_add(1, std::memory_order_relaxed);
+    }
+    // A noop serve claimed due but delivered nothing: retrace count AND
+    // counter AND flag all unchanged across the serve (§9.4). A stale hint
+    // costs at most one noop; noop climbing on every serve while the guest
+    // is wedged means delivery is broken (R-3's diagnostic).
+    if (post.retrace == pre.retrace && post.counter == pre.counter && post.flag == pre.flag) {
+        s_rdNoop.fetch_add(1, std::memory_order_relaxed);
+    }
     RT_LOGF(RT_TAG_VI,
-            "[safepoint] dose %u ep=%u class=%s pairs=%u polls=%u guard=%d pre: frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X counter71024=%u op7101C=%u A=%u B=%u arm=%u latch=%u post: frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X counter71024=%u op7101C=%u A=%u B=%u arm=%u latch=%u\n",
-            thisDose, spEpisodeServed, retraceClass ? "retrace" : "audio", spPairs, spPolls, spGuardSet ? 1 : 0,
-            pre.frames, pre.retrace, pre.aiCb, pre.enqueues, pre.flag, pre.counter, pre.opCounter,
-            pre.sync.counterA, pre.sync.counterB, pre.sync.arm, pre.sync.latch,
-            post.frames, post.retrace, post.aiCb, post.enqueues, post.flag, post.counter, post.opCounter,
-            post.sync.counterA, post.sync.counterB, post.sync.arm, post.sync.latch);
-    // Post-dose witness check (study S2 step 3): movement against the
-    // bases is the wake, attributed to this dose.
-    const char* postWitness = nullptr;
-    bool postWitnessIsCounter = false;
-    if (post.frames != s_safepointBaseFrames.load(std::memory_order_relaxed)) {
-        postWitness = "frames";
-    } else if (post.enqueues != s_safepointBaseEnqueues.load(std::memory_order_relaxed)) {
-        postWitness = "enqueues";
-    } else if (post.flag != s_safepointBaseFlag.load(std::memory_order_relaxed)) {
-        postWitness = "flag";
-    } else if (post.counter != spBaseCounter) {
-        postWitness = "counter71024";
-        postWitnessIsCounter = true;
-    } else if (post.opCounter != spBaseOpCounter) {
-        postWitness = "op7101C";
-    }
-    if (postWitness && postWitnessIsCounter) {
-        // Route B-4 dose-depth continuation: this dose fed the delay
-        // loop - the stream counter moved - but frames remain frozen
-        // (frames is the chain's first witness and did not fire), so
-        // this is not a wake. The episode stays open: re-base the
-        // counter witness so the next dose is measured on its own
-        // movement, and the dose decisions above deliver the next
-        // pair after the >= 1 s observation interval.
-        spDepthContinue = true;
-        spBaseCounter = post.counter;
-        spLastSummary = now;
-        return;
-    }
-    if (postWitness) {
-        RT_LOGF(RT_TAG_VI,
-                "[safepoint] wake ep=%u dose=%u witness=%s pairs=%u polls=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u counter71024=%u op7101C=%u\n",
-                spEpisodeServed, spDose, postWitness, spPairs, spPolls, post.frames, post.retrace, post.aiCb, post.enqueues, post.flag,
-                post.sync.counterA, post.sync.counterB, post.sync.arm, post.sync.latch, post.counter, post.opCounter);
-        SafepointCloseEpisode();
-        return;
-    }
-    if (spDepthContinue) {
-        // Route B-4: a continuation dose that moved nothing ends the
-        // continuation here - the standard programme proceeds from
-        // this point on later serves (the audio poll dose and
-        // multiplicity, as built).
-        spDepthContinue = false;
-    }
-    spLastSummary = now;
+            "[retrace-due] serve target=0x%08X class=%s guard=%d pre: frames=%u retrace=%u ai_cb=%u flag=0x%08X counter=%u op7101C=%u post: frames=%u retrace=%u ai_cb=%u flag=0x%08X counter=%u op7101C=%u\n",
+            backEdgeTarget, spGuardSet ? "audio" : "retrace", spGuardSet ? 1 : 0,
+            pre.frames, pre.retrace, pre.aiCb, pre.flag, pre.counter, pre.opCounter,
+            post.frames, post.retrace, post.aiCb, post.flag, post.counter, post.opCounter);
 }
 
 // Spinwatch (SPINNER-PC-STUDY Q3, Nov 17, 2026): name the code the junction
@@ -1009,16 +714,15 @@ extern "C" void GuestSafepointServe(CpuContext* ctx, uint32_t backEdgeTarget) {
 // other boots' traces, and no boot had ever sampled this wedge's PC.
 // Spinwatch re-points the runtime's own Switch guest profiler
 // (guest_profiler.cpp: svcSetThreadActivity pause, svcGetThreadContext3 PC/LR
-// read, registry resolution) at the safepoint gate's open. It is a
+// read, registry resolution) when the silence detector fires. It is a
 // count-mode-class instrument: it delivers nothing, executes no guest code,
 // and takes no guest lock; its sampler thread only pauses the game thread
 // (which resumes with its state intact - the profiler pauses it ~1000x/s in
 // healthy flow on this build line) and reads host-side witness words around
-// the shot. One shot per safepoint episode (Route B-3: the gate resets
-// the latch below each time it re-arms after an episode close), fired
-// from the gate block below at the same point that sets the safepoint
-// request; the gate's conditions, the request and the handler are
-// untouched by its presence.
+// the shot. One shot per silence window (the detector resets the latch
+// below each time frames advance), fired from the silence detector when a
+// silence window forms; the detector's conditions are diagnostics only
+// and it never requests or delivers.
 // Armed by dk_diag spinwatch (SCOOBY_SPINWATCH, plumbed from
 // switch/deko/device.cpp). Unarmed, nothing here runs: no thread, no reads,
 // no log lines - behaviour identical to the safepoint build.
@@ -1027,10 +731,10 @@ constexpr uint32_t kSpinwatchOpCounterAddr = 0x8027101Cu;  // func_800D8164's op
 constexpr uint32_t kSpinwatchSamples = 64u;
 constexpr uint32_t kSpinwatchSpacingMs = 10u;
 constexpr int kSpinwatchSettleMs = 250;
-// Per-episode latch (Route B-3): the shot fires once per safepoint
-// episode - the gate's request branch exchanges it at each episode
-// open, and the gate resets it when it re-arms after an episode close,
-// so the next episode's wedge is shot and named too.
+// Silence-window latch (N8RD §9.5): the shot fires once per silence
+// window - the detector's fire branch exchanges it, and the detector
+// resets it when frames advance, so the next window's wedge is shot
+// and named too.
 static std::atomic<bool> s_spinwatchFired{false};
 // The witness set, read host-side only (TryReadGuestScalar + the trace
 // snapshot; the heapwatch discipline): the J3 flag, the Q2 stream counter,
@@ -1090,10 +794,10 @@ static void SpinwatchShotThread(uint32_t handle) {
             pre.sync.latch, post.flag, post.counter, post.opCounter, post.sync.counterA,
             post.sync.counterB, post.sync.arm, post.sync.latch);
 }
-// Fired from the gate block at the request point (the gate's open). Logs the
-// gate-open witnesses in the study's form - the gate's own sample plus the
-// two stream words the gate does not read - then either names the missing
-// handle (a named failure, not a silent skip) or spawns the shot thread.
+// Fired from the silence detector when a silence window forms. Logs the
+// detector's witnesses in the study's form - the detector's own sample plus
+// the two stream words the detector does not read - then either names the
+// missing handle (a named failure, not a silent skip) or spawns the shot thread.
 static void SpinwatchGateOpen(long long gateMs, const SafepointSnap& gateSnap) {
     uint32_t counter = 0, opCounter = 0;
     MemoryInline::TryReadGuestScalar(kSpinwatchCounterAddr, counter);
@@ -1109,6 +813,25 @@ static void SpinwatchGateOpen(long long gateMs, const SafepointSnap& gateSnap) {
         return;
     }
     std::thread(SpinwatchShotThread, handle).detach();
+}
+
+// Retrace-due timer (N8RD §2/§9.2): one atomic store per VI interval, no
+// locks, no guest code, no guest memory. The thread exits when the process
+// starts exiting. Started beside the stall watchdog (AdvanceRetrace calls
+// both starters); the call_once makes repeated calls cheap.
+void StartRetraceDueTimerOnce() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::microseconds(16666));
+                if (fw_switch_exiting && fw_switch_exiting()) {
+                    return;
+                }
+                s_retraceDue.store(true, std::memory_order_relaxed);
+            }
+        }).detach();
+    });
 }
 
 void StartStallWatchdogOnce() {
@@ -1135,6 +858,9 @@ void StartStallWatchdogOnce() {
                 const bool black = g_vi.black;  // racy read; diagnostics only
                 RT_LOGF(RT_TAG_VI, "[watchdog] %d s: %u guest frame(s) presented, VI black=%d\n", seconds, frames,
                         black ? 1 : 0);
+                if (seconds == 30) {
+                    RetraceDuePrintCounters();
+                }
                 if (frames != 0 && !black && seconds != 30) {  // Bring-up: always dump at 30 s
                     continue;
                 }
@@ -1172,6 +898,7 @@ void StartStallWatchdogOnce() {
                         RT_LOGF(RT_TAG_VI, "[watchdog] nothing visible yet; guest threads:\n");
                         Fiber::GuestFiberManager::DumpGuestThreads(std::cerr);
                     }
+                    RetraceDuePrintCounters();
                 }
             }
         }).detach();
@@ -1537,25 +1264,24 @@ void StartStallWatchdogOnce() {
         // empty in every wedge boot; the step's only effect there was the network
         // pump walking its guest-thread-only lock-free state from this thread).
         // No key: the service never delivers. Mode probe (stallsvc=probe) is
-        // the JUNCTION-CALLBACK-DESIGN J4.2 instrument: it shares this gate
-        // (conditions replicated in its own block below, plus heapwatch-armed
-        // and the spinner signature) and delivers single-class doses - one
+        // the JUNCTION-CALLBACK-DESIGN J4.2 instrument: it shares the silence
+        // detector's conditions (replicated in its own block below, plus
+        // heapwatch-armed and the spinner signature) and delivers single-class
+        // doses - one
         // retrace pair, then one audio poll, then capped multiplicity -
         // under the heapwatch canary's trip wire. Its state and block sit
         // beside parkwatch's below.
         //
-        // Safepoint gate (SAFEPOINT-DESIGN S3, Nov 17, 2026): NOT a delivery
-        // mode. When dk_diag safepoint is set (SCOOBY_SAFEPOINT), this
-        // thread runs the probe's gate conditions in its own block below -
-        // feeder silence, frame worker idle, work due, heapwatch armed,
-        // the spinner signature - and on completion SETS the safepoint
-        // request atomic and records the episode bases instead of
-        // delivering. The delivery runs in GuestSafepointServe (above),
-        // called from the spinning thread's own emitted back-edge check
-        // (Route B: hand-emitted in guest func_800D8164), on the scheduler
-        // thread, under the deferred-callback scope. This thread still
-        // executes no guest code; its role is the count mode's discipline
-        // with a different consumer.
+        // Retrace-due delivery (N8RD-DESIGN, Dec 4, 2026) replaced the
+        // safepoint gate: there is no gate, no request atomic, no episode
+        // bases. A host timer sets the retraceDue atomic every VI interval;
+        // the spinning thread's own emitted back-edge check claims it and
+        // serves one due retrace (or one audio poll while the retrace guard
+        // is held) in GuestSafepointServe (above), on the scheduler thread,
+        // under the deferred-callback scope. This thread still executes no
+        // guest code; the feeder-silence + spinner-signature evaluation the
+        // gate replicated lives on as the diagnostics-only silence detector
+        // (N8RD §9.5) in its own block below.
         std::thread([] {
             const bool traceCnt = std::getenv("SCOOBY_TRACE_CNT") != nullptr;
             // Delivery mode, plumbed from the stallsvc dk_diag key (device.cpp):
@@ -1623,60 +1349,42 @@ void StartStallWatchdogOnce() {
             bool pwBaselined = false;              // feeder baseline captured for the current freeze window
             bool pwDiagLogged = false;             // arm diagnostic emitted (once per boot)
             // Probe mode (stallsvc=probe; JUNCTION-CALLBACK-DESIGN J4.2, Nov 17,
-            // 2026): the deciding instrument for the junction wait. The tested
-            // matrix cells are the combined trio at uncontrolled multiplicity
-            // from this thread (v1/v2/burst - fatal) and one class (count) at
-            // 2,630 deliveries (safe, no wake). The probe fills the untested
-            // cell: ONE class, ONE delivery, canary watching, long observation.
-            // Dose 1 is a single retrace pair; dose 2 (only if no wake) a
-            // single audio poll; dose 3 is capped multiplicity - retrace pairs
-            // to a cumulative 8, then audio polls to a cumulative 16, one
-            // delivery per 2 s. One episode per boot; the probe never re-arms.
-            // Gate: the feeder-silence gate below, conditions unchanged, PLUS
-            // heapwatch armed (without it the probe refuses and never
-            // delivers) PLUS the spinner signature (main thread RUNNING,
-            // state==2, queue word 0x0, on two consecutive ticks). Stop checks
-            // run before every dose and through every observation window: a
-            // heapwatch trip aborts the probe for the boot, process exit
-            // closes it, and feeder movement is the wake it watches for.
+            // 2026), now diagnostics-only (N8RD §9.5 / D1, Dec 4, 2026): the
+            // dose programme is stripped - no delivery of any kind, no caps,
+            // no second-silence rule. What remains is the silence-gate
+            // evaluation plus the spinner signature, logged: gate-open
+            // ("episode open"), wake witness, and 1 s observation summaries
+            // over three 10 s windows, then a close line. Gate: the
+            // feeder-silence gate below, conditions unchanged, PLUS heapwatch
+            // armed (without it the probe refuses) PLUS the spinner
+            // signature (main thread RUNNING, state==2, queue word 0x0, on
+            // two consecutive ticks). Stop checks run through every
+            // observation window: a heapwatch trip aborts the probe for the
+            // boot, process exit closes it, and feeder movement is the wake
+            // it watches for.
             const bool probeHeapArmed = std::getenv("SCOOBY_HEAPWATCH") != nullptr;
             constexpr uint32_t kProbeFlagAddr = 0x80271020u;  // func_800D8164's completion flag (study J3)
             const auto probeStart = lastPresent;  // epoch for the probe lines' t= values
-            int probePhase = 0;  // 0 armed, 1 observe dose 1, 2 observe dose 2, 3 dose 3, 4 done
+            int probePhase = 0;  // 0 armed, 1-3 observe (10 s windows), 4 done
             bool probeRefusedLogged = false;   // heapwatch-refusal line emitted (once per boot)
-            bool probeEpisodeRan = false;      // an episode actually opened this boot
-            bool probeSecondLogged = false;    // second-silence-window line emitted
             uint32_t probeSigTicks = 0;        // consecutive ticks the spinner signature has held
             bool probeGateReady = false;       // the v2 gate held at the previous tick (armed phase)
             uint32_t probeGateFrames = 0, probeGateEnq = 0;  // feeder bases at gate-ready
             uint32_t probeEpFrames = 0, probeEpEnq = 0, probeEpFlag = 0;  // wake-detection bases
-            uint32_t probePairs = 0, probePolls = 0;  // cumulative deliveries this episode
-            uint32_t probeDose = 0;            // dose number of the latest delivery (1, 2 or 3)
             auto probeWindowEnd = lastPresent;   // end of the current 10 s observation window
-            auto probeNextDoseAt = lastPresent;  // dose-3 cadence (one delivery per 2 s)
             auto probeLastSummary = lastPresent;  // last 1 s observation summary
-            // Safepoint gate state (SAFEPOINT-DESIGN S3, Nov 17, 2026):
-            // the probe's gate re-pointed. When dk_diag safepoint is set,
-            // the block below replicates the probe gate's conditions
-            // (feeder silence >= 2000 ms, frame worker idle, work due, the
-            // same DetClock / interrupt guards) PLUS heapwatch armed PLUS
-            // the spinner signature - and on completion SETS the request
-            // atomic (s_safepointRequested) and records the episode bases
-            // (frames / enqueues / flag) for GuestSafepointServe, instead
-            // of delivering. This thread executes no guest code.
-            // Route B-3: the block RE-ARMS after each handler close -
-            // a new episode opens only on a fresh silence window, at
-            // most kSafepointMaxEpisodes per boot.
-            const bool spArmed = std::getenv("SCOOBY_SAFEPOINT") != nullptr;
-            const bool swArmed = std::getenv("SCOOBY_SPINWATCH") != nullptr;
-            const auto spStart = lastPresent;  // epoch for the gate lines' t= values
-            int spGateState = 0;  // 0 watching, 1 episode open (request set), 2 spent (permanent stop), 3 cap spent (episode cap used)
-            bool spRefusedLogged = false;   // heapwatch-refusal line emitted (once per boot)
-            uint32_t spEpisodesOpened = 0;  // episodes opened this boot (Route B-3 cap accounting)
-            bool spCapIgnoredLogged = false;  // cap-state ignored-window line emitted
-            uint32_t spSigTicks = 0;        // consecutive ticks the spinner signature has held
-            bool spGateReady = false;       // the gate held at the previous tick (armed state)
-            uint32_t spGateFrames = 0, spGateEnq = 0;  // feeder bases at gate-ready
+// Retrace-due silence detector (N8RD §9.5, diagnostics-only):
+// the gate is gone, but the feeder-silence + spinner-signature
+// evaluation it replicated is kept as a diagnostic: when the
+// guest looks wedged (2 s silence on all four feeders +
+// spinner signature x2 ticks) it logs the window and fires
+// one spinwatch shot. No retraceDue/alarmDue/heapwatch
+// requirements, no request, no delivery. One shot per
+// silence window; the latch resets when frames advance.
+const bool swArmed = std::getenv("SCOOBY_SPINWATCH") != nullptr;
+const auto sdStart = lastPresent;  // epoch for the detector lines' t= values
+uint32_t sdSigTicks = 0;        // consecutive ticks the spinner signature has held
+uint32_t sdLastFrames = 0;      // frames at the last detector tick (latch reset check)
             // One full probe snapshot: the four feeders plus the study J3
             // candidate flag and the display-sync words, read host-side only
             // (the trace accessors / TryReadGuestScalar; no guest code runs).
@@ -1723,22 +1431,12 @@ void StartStallWatchdogOnce() {
                 // it lands. Its gate replicates the feeder-silence gate
                 // below condition for condition (same change stamps, same
                 // due test, same DetClock / interrupt guards that precede
-                // the gate in this loop) because the probe's episode spans
-                // minutes of ticks and cannot live inside that one-shot
+                // the gate in this loop) because the probe's observation spans
+                // 30 s of ticks and cannot live inside that one-shot
                 // block; the gate block itself skips mode 3 (see its guard).
                 if (svcMode == 3) {
                     const long long probeNowMs = static_cast<long long>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(now - probeStart).count());
-                    const auto probeLogDose = [&](uint32_t dose, const char* cls, const ProbeSnap& pre,
-                                                  const ProbeSnap& post) {
-                        RT_LOGF(RT_TAG_VI,
-                                "[stallsvc-probe] dose %u class=%s pairs=%u polls=%u pre: frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u post: frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
-                                dose, cls, probePairs, probePolls,
-                                pre.frames, pre.retrace, pre.aiCb, pre.enqueues, pre.flag,
-                                pre.sync.counterA, pre.sync.counterB, pre.sync.arm, pre.sync.latch,
-                                post.frames, post.retrace, post.aiCb, post.enqueues, post.flag,
-                                post.sync.counterA, post.sync.counterB, post.sync.arm, post.sync.latch);
-                    };
                     // Spinner signature, through the same thread-record
                     // access parkwatch uses (state word at +0x2C8, queue word
                     // at +0x2DC of the main thread's record): RUNNING
@@ -1801,26 +1499,19 @@ void StartStallWatchdogOnce() {
                                 RT_LOGF(RT_TAG_VI, "[stallsvc-probe] closed: process exiting\n");
                                 probePhase = 4;
                             } else {
-                                // Episode open: log the gate state with the
-                                // feeder values at this instant (the burst
+                                // Observation open: log the gate state with
+                                // the feeder values at this instant (the burst
                                 // forensics' gate-arithmetic caveat), then
-                                // dose 1 - exactly one retrace pair through
-                                // the existing deferred entry, the same call
-                                // the burst loop makes per round.
+                                // watch for a wake over three 10 s windows.
+                                // Diagnostics only: nothing is delivered.
                                 const ProbeSnap pre = probeSample();
                                 probeEpFrames = pre.frames;
                                 probeEpEnq = pre.enqueues;
                                 probeEpFlag = pre.flag;
-                                probeEpisodeRan = true;
                                 RT_LOGF(RT_TAG_VI,
                                         "[stallsvc-probe] episode open t=%lldms frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
                                         probeNowMs, pre.frames, pre.retrace, pre.aiCb, pre.enqueues, pre.flag,
                                         pre.sync.counterA, pre.sync.counterB, pre.sync.arm, pre.sync.latch);
-                                VI_HLE_ProcessRetracesDeferred(1);
-                                probePairs = 1;
-                                probeDose = 1;
-                                const ProbeSnap post = probeSample();
-                                probeLogDose(1, "retrace", pre, post);
                                 probePhase = 1;
                                 probeWindowEnd = now + std::chrono::seconds(10);
                                 probeLastSummary = now;
@@ -1839,8 +1530,8 @@ void StartStallWatchdogOnce() {
                         // canary trip aborts the probe for the boot; process
                         // exit closes it. Neither ever delivers again.
                         if (HeapWatchTripped()) {
-                            RT_LOGF(RT_TAG_VI, "[stallsvc-probe] abort: heapwatch trip dose=%u pairs=%u polls=%u\n",
-                                    probeDose, probePairs, probePolls);
+                            RT_LOGF(RT_TAG_VI, "[stallsvc-probe] abort: heapwatch trip phase=%u\n",
+                                    probePhase);
                             probePhase = 4;
                         } else if (fw_switch_exiting && fw_switch_exiting()) {
                             RT_LOGF(RT_TAG_VI, "[stallsvc-probe] closed: process exiting\n");
@@ -1857,8 +1548,8 @@ void StartStallWatchdogOnce() {
                             }
                             if (probeWitness) {
                                 RT_LOGF(RT_TAG_VI,
-                                        "[stallsvc-probe] wake dose=%u witness=%s pairs=%u polls=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
-                                        probeDose, probeWitness, probePairs, probePolls,
+                                        "[stallsvc-probe] wake witness=%s frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
+                                        probeWitness,
                                         s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
                                         s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch);
                                 probePhase = 4;
@@ -1866,221 +1557,67 @@ void StartStallWatchdogOnce() {
                                 if (now - probeLastSummary >= std::chrono::seconds(1)) {
                                     probeLastSummary = now;
                                     RT_LOGF(RT_TAG_VI,
-                                            "[stallsvc-probe] obs t=%lldms dose=%u frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
-                                            probeNowMs, probeDose, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
+                                            "[stallsvc-probe] obs t=%lldms frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
+                                            probeNowMs, s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
                                             s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch);
                                 }
                                 if (probePhase == 1 && now >= probeWindowEnd) {
-                                    // Dose 2: exactly one audio poll, the burst
-                                    // loop's per-round audio call.
-                                    Audio_HLE_PollDeferred();
-                                    probePolls = 1;
-                                    probeDose = 2;
-                                    const ProbeSnap post = probeSample();
-                                    probeLogDose(2, "audio", s, post);
+                                    // Observation window 2: keep watching.
                                     probePhase = 2;
                                     probeWindowEnd = now + std::chrono::seconds(10);
                                 } else if (probePhase == 2 && now >= probeWindowEnd) {
+                                    // Observation window 3: keep watching.
                                     probePhase = 3;
-                                    probeNextDoseAt = now;
-                                } else if (probePhase == 3 && now >= probeNextDoseAt) {
-                                    // Dose 3: capped multiplicity, one delivery
-                                    // per 2 s - retrace pairs first to the
-                                    // cumulative cap of 8, then audio polls to
-                                    // 16 (study J4.2). The caps exceed the v2
-                                    // outer dose that released the guest, so
-                                    // exhausting them awake-less is F-J2.
-                                    if (probePairs >= 8 && probePolls >= 16) {
-                                        RT_LOGF(RT_TAG_VI, "[stallsvc-probe] no-wake at full dose pairs=%u polls=%u\n",
-                                                probePairs, probePolls);
-                                        probePhase = 4;
-                                    } else if (probePairs < 8) {
-                                        VI_HLE_ProcessRetracesDeferred(1);
-                                        ++probePairs;
-                                        probeDose = 3;
-                                        const ProbeSnap post = probeSample();
-                                        probeLogDose(3, "retrace", s, post);
-                                        probeNextDoseAt = now + std::chrono::seconds(2);
-                                    } else {
-                                        Audio_HLE_PollDeferred();
-                                        ++probePolls;
-                                        probeDose = 3;
-                                        const ProbeSnap post = probeSample();
-                                        probeLogDose(3, "audio", s, post);
-                                        probeNextDoseAt = now + std::chrono::seconds(2);
-                                    }
+                                    probeWindowEnd = now + std::chrono::seconds(10);
+                                } else if (probePhase == 3 && now >= probeWindowEnd) {
+                                    // Observation closed: 30 s of silence
+                                    // windows with no wake. Diagnostics only;
+                                    // nothing was delivered at any point.
+                                    RT_LOGF(RT_TAG_VI,
+                                            "[stallsvc-probe] observation closed: no wake in 30 s t=%lldms frames=%u\n",
+                                            probeNowMs, frames);
+                                    probePhase = 4;
                                 }
                             }
-                        }
-                    } else if (probeEpisodeRan && !probeSecondLogged) {
-                        // One episode per boot (study J4.2): a second full
-                        // silence window with the signature is logged and
-                        // ignored.
-                        const auto probeSilence = std::chrono::milliseconds(2000);
-                        if (frames != 0 && now - lastPresent >= probeSilence &&
-                            now - retraceChanged >= probeSilence && now - aiCbChanged >= probeSilence &&
-                            now - enqueuesChanged >= probeSilence && probeSigTicks >= 2) {
-                            probeSecondLogged = true;
-                            RT_LOGF(RT_TAG_VI,
-                                    "[stallsvc-probe] second silence window ignored (one episode per boot) t=%lldms frames=%u\n",
-                                    probeNowMs, frames);
                         }
                     }
                 }
-                // Safepoint gate block (armed only by dk_diag safepoint;
-                // inert otherwise). Runs on the fresh feeder samples,
-                // beside the probe block, ahead of the frame-change
-                // handling. It never delivers: on gate completion it sets
-                // the request atomic the spinner's emitted checks test,
-                // and records the episode bases the handler witness-checks
-                // against.
-                if (spArmed) {
-                    const long long spNowMs = static_cast<long long>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(now - spStart).count());
-                    // Spinner signature, through the same thread-record
-                    // access the probe uses (state word at +0x2C8, queue
-                    // word at +0x2DC of the main thread's record): RUNNING
-                    // (state==2) with queue word 0x0, on two consecutive
-                    // 50 ms ticks.
-                    uint16_t spThrState = 0;
-                    uint32_t spThrQueue = 0;
-                    const bool spStateOk =
-                        MemoryInline::TryReadGuestScalar(kParkMainThreadAddr + 0x2C8u, spThrState);
-                    const bool spQueueOk =
-                        MemoryInline::TryReadGuestScalar(kParkMainThreadAddr + 0x2DCu, spThrQueue);
-                    spSigTicks = (spStateOk && spQueueOk && spThrState == 2 && spThrQueue == 0)
-                                     ? spSigTicks + 1
+                // Retrace-due silence detector (N8RD §9.5, diagnostics-only).
+                // The gate is gone; this keeps its feeder-silence +
+                // spinner-signature evaluation as a diagnostic: when the
+                // guest looks wedged it logs the window and fires one
+                // spinwatch shot. No retraceDue/alarmDue/heapwatch
+                // requirements, no request, no delivery.
+                if (swArmed) {
+                    const long long sdNowMs = static_cast<long long>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(now - sdStart).count());
+                    if (frames != sdLastFrames) {
+                        sdLastFrames = frames;
+                        s_spinwatchFired.store(false, std::memory_order_relaxed);
+                    }
+                    uint16_t sdThrState = 0;
+                    uint32_t sdThrQueue = 0;
+                    const bool sdStateOk =
+                        MemoryInline::TryReadGuestScalar(kParkMainThreadAddr + 0x2C8u, sdThrState);
+                    const bool sdQueueOk =
+                        MemoryInline::TryReadGuestScalar(kParkMainThreadAddr + 0x2DCu, sdThrQueue);
+                    sdSigTicks = (sdStateOk && sdQueueOk && sdThrState == 2 && sdThrQueue == 0)
+                                     ? sdSigTicks + 1
                                      : 0;
-                    if (spGateState == 0) {
-                        // The probe's gate, replicated condition for
-                        // condition (same change stamps, same due test,
-                        // same guards).
-                        bool spRetraceDue = false;
-                        {
-                            std::lock_guard<std::mutex> lock(g_viMutex);
-                            spRetraceDue = g_vi.initialized && now >= g_vi.lastRetrace + ActiveIntervalLocked();
-                        }
-                        uint32_t spAlarmHead = 0;
-                        uint64_t spAlarmFire = 0, spAlarmNow = 0;
-                        const bool spAlarmDue =
-                            OS_HLE_TraceAlarmHead(&spAlarmHead, &spAlarmFire, &spAlarmNow) &&
-                            spAlarmFire <= spAlarmNow;
-                        const auto spSilence = std::chrono::milliseconds(2000);
-                        const bool spGate = frames != 0 && now - lastPresent >= spSilence &&
-                                            now - retraceChanged >= spSilence &&
-                                            now - aiCbChanged >= spSilence &&
-                                            now - enqueuesChanged >= spSilence &&
-                                            aurora_frame_worker_idle() &&
-                                            (spRetraceDue || spAlarmDue) &&
-                                            !DetClock::Enabled() && OS_HLE_InterruptsEnabled();
-                        if (spGateReady && (frames != spGateFrames || enqueuesNow != spGateEnq)) {
-                            // The guest moved on its own after the gate
-                            // completed but before the signature confirmed:
-                            // F-J3's shape (the study's wake-before-dose,
-                            // gate side). The episode never opens; the
-                            // safepoint is spent.
-                            const SafepointSnap s = SafepointSample();
-                            RT_LOGF(RT_TAG_VI,
-                                    "[safepoint] wake-before-dose witness=spontaneous frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
-                                    s.frames, s.retrace, s.aiCb, s.enqueues, s.flag,
-                                    s.sync.counterA, s.sync.counterB, s.sync.arm, s.sync.latch);
-                            spGateState = 2;
-                            spGateReady = false;
-                        } else if (spGate && spSigTicks >= 2) {
-                            if (!probeHeapArmed) {
-                                // Refuses once per boot and never requests
-                                // in this state (the probe's gate condition,
-                                // mirrored).
-                                if (!spRefusedLogged) {
-                                    spRefusedLogged = true;
-                                    RT_LOGF(RT_TAG_VI, "[safepoint] refused: heapwatch not armed\n");
-                                }
-                                spGateState = 2;
-                            } else if (HeapWatchTripped()) {
-                                RT_LOGF(RT_TAG_VI, "[safepoint] abort: heapwatch trip dose=0 pairs=0 polls=0\n");
-                                spGateState = 2;
-                            } else if (fw_switch_exiting && fw_switch_exiting()) {
-                                RT_LOGF(RT_TAG_VI, "[safepoint] closed: process exiting\n");
-                                spGateState = 2;
-                            } else {
-                                // Request: record the episode bases, log
-                                // the gate state with the feeder values at
-                                // this instant, then set the request. The
-                                // spinner's next back-edge trip serves the
-                                // first dose; this thread delivers nothing.
-                                const SafepointSnap pre = SafepointSample();
-                                ++spEpisodesOpened;
-                                s_safepointEpisode.store(spEpisodesOpened, std::memory_order_relaxed);
-                                s_safepointBaseFrames.store(pre.frames, std::memory_order_relaxed);
-                                s_safepointBaseEnqueues.store(pre.enqueues, std::memory_order_relaxed);
-                                s_safepointBaseFlag.store(pre.flag, std::memory_order_relaxed);
-                                RT_LOGF(RT_TAG_VI,
-                                        "[safepoint] request ep=%u t=%lldms frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
-                                        spEpisodesOpened, spNowMs, pre.frames, pre.retrace, pre.aiCb, pre.enqueues, pre.flag,
-                                        pre.sync.counterA, pre.sync.counterB, pre.sync.arm, pre.sync.latch);
-                                s_safepointRequested.store(true, std::memory_order_release);
-                                // Spinwatch trigger (SPINNER-PC-STUDY Q3): the
-                                // shot fires at the gate's open, beside the
-                                // request - read-only, one shot per episode
-                                // (the latch is reset at re-arm, below).
-                                // The gate's conditions, the request and
-                                // the handler are unchanged.
-                                if (swArmed &&
-                                    !s_spinwatchFired.exchange(true, std::memory_order_relaxed)) {
-                                    SpinwatchGateOpen(spNowMs, pre);
-                                }
-                                spGateState = 1;
-                            }
-                            spGateReady = false;
-                        }
-                        if (spGateState == 0) {
-                            spGateReady = spGate;
-                            if (spGate) {
-                                spGateFrames = frames;
-                                spGateEnq = enqueuesNow;
-                            }
-                        }
-                    } else if (spGateState == 1 &&
-                               !s_safepointRequested.load(std::memory_order_acquire)) {
-                        // Route B-3 re-arm: the handler has closed the
-                        // episode (it clears the request exactly once,
-                        // at the close). While the request still stands
-                        // the handler owns the episode and this stays
-                        // silent. On the close: a heapwatch suppression
-                        // is a permanent stop (the handler's abort line
-                        // already logged it); the close of the boot's
-                        // last allowed episode logs the cap line and
-                        // spends the gate; otherwise the gate returns
-                        // to watching - the next episode needs a FRESH
-                        // silence window (the gate conditions above,
-                        // re-evaluated, with the bases recorded at that
-                        // open), and spinwatch's latch resets so the
-                        // next wedge is shot too.
-                        if (s_safepointSuppressed.load(std::memory_order_relaxed)) {
-                            spGateState = 2;
-                        } else if (spEpisodesOpened >= kSafepointMaxEpisodes) {
-                            RT_LOGF(RT_TAG_VI, "[safepoint] episode cap reached episodes=%u\n",
-                                    spEpisodesOpened);
-                            spGateState = 3;
-                        } else {
-                            spGateState = 0;
-                            spGateReady = false;
-                            s_spinwatchFired.store(false, std::memory_order_relaxed);
-                        }
-                    } else if (spGateState == 3 && !spCapIgnoredLogged) {
-                        // Cap spent: dosing has stopped for the boot.
-                        // A further full silence window with the
-                        // signature is logged once, in the ignored-
-                        // window form with the cap named as the reason.
-                        const auto spSilence = std::chrono::milliseconds(2000);
-                        if (frames != 0 && now - lastPresent >= spSilence &&
-                            now - retraceChanged >= spSilence && now - aiCbChanged >= spSilence &&
-                            now - enqueuesChanged >= spSilence && spSigTicks >= 2) {
-                            spCapIgnoredLogged = true;
-                            RT_LOGF(RT_TAG_VI,
-                                    "[safepoint] silence window ignored (episode cap reached) t=%lldms frames=%u\n",
-                                    spNowMs, frames);
-                        }
+                    const auto sdSilence = std::chrono::milliseconds(2000);
+                    const bool sdSilent = frames != 0 && now - lastPresent >= sdSilence &&
+                                          now - retraceChanged >= sdSilence &&
+                                          now - aiCbChanged >= sdSilence &&
+                                          now - enqueuesChanged >= sdSilence &&
+                                          sdSigTicks >= 2;
+                    if (sdSilent &&
+                        !s_spinwatchFired.exchange(true, std::memory_order_relaxed)) {
+                        const SafepointSnap sdSnap = SafepointSample();
+                        RT_LOGF(RT_TAG_VI,
+                                "[stallsvc-probe] silence t=%lldms frames=%u retrace=%u ai_cb=%u enqueues=%u flag=0x%08X A=%u B=%u arm=%u latch=%u\n",
+                                sdNowMs, sdSnap.frames, sdSnap.retrace, sdSnap.aiCb, sdSnap.enqueues, sdSnap.flag,
+                                sdSnap.sync.counterA, sdSnap.sync.counterB, sdSnap.sync.arm, sdSnap.sync.latch);
+                        SpinwatchGateOpen(sdNowMs, sdSnap);
                     }
                 }
                 // Parkwatch sampling (state declared beside the service state
@@ -2482,7 +2019,9 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     if (s_inAdvanceRetrace.exchange(true)) {
         return;
     }
+    try {
     StartStallWatchdogOnce();
+    StartRetraceDueTimerOnce();
     LogGuestModulesOnce();
     LogSceneChanges();
 
@@ -2517,6 +2056,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
         
         g_vi.retraceCount++;
+        s_retraceDue.store(false, std::memory_order_relaxed);  // retrace-due hint consumed by the delivery
         g_vi.fieldOdd = !g_vi.fieldOdd;
         g_vi.currentFrameBuffer = g_vi.nextFrameBuffer;
         currentFb = g_vi.currentFrameBuffer;
@@ -2647,6 +2187,12 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
     }
 
+    } catch (...) {
+        // REQUIRED hardening (N8RD §5.3): a callback exception must not
+        // latch the guard - every later AdvanceRetrace would no-op.
+        s_inAdvanceRetrace.store(false);
+        throw;
+    }
     // Clear re-entry guard
     s_inAdvanceRetrace.store(false);
 }

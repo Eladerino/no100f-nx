@@ -49,9 +49,10 @@ public sealed record TranslationOptions(
     bool GqrConstantsRequireRuntimeGuard = false,
     bool EnableLeafAbiSpillElision = false,
     /// <summary>
-    /// Executor-safepoint checks (Route A): when set, the code generator plans a
-    /// GuestSafepointServe check immediately before the backward goto of every
-    /// provably call-free cycle. Enabled only for the capture variant's
+    /// Executor-safepoint checks (Route A, redesigned N8RD Dec 4, 2026): when
+    /// set, the code generator plans a GuestSafepointServe check immediately
+    /// before the backward goto of a convicted provably call-free cycle
+    /// (N8RD §4.1 allowlist). Enabled only for the capture variant's
     /// regeneration (the translate-recursive --safepoints flag): instrumented
     /// capture builds need the checks to cross the load junction, but their
     /// compiled presence in the shared generated tree freezes uninstrumented

@@ -15,9 +15,9 @@
 
 #include <cstdint>
 
-// Executor safepoint (SAFEPOINT-DESIGN, Route A): the translator emits a
-// check calling these at call-free back-edges in generated code. Implemented
-// in the runtime (hle/vi.cpp); declared here because every generated unit
-// includes this header.
-extern "C" bool GuestSafepointRequested();
+// Retrace-due check (N8RD-DESIGN, Dec 4, 2026): the translator emits a
+// check calling these at convicted call-free back-edges in generated code.
+// Implemented in the runtime (hle/vi.cpp); declared here because every
+// generated unit includes this header.
+extern "C" bool GuestRetraceDue();
 extern "C" void GuestSafepointServe(CpuContext* ctx, uint32_t backEdgeTarget);

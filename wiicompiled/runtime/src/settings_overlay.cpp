@@ -84,6 +84,12 @@ namespace settings_overlay {
 namespace {
 
 const char* GraphicsApiDisplayName() {
+#if defined(__SWITCH__)
+    // The Switch build only ever runs deko3d (there is no deko value in
+    // the AuroraBackend enum and nothing sets desiredBackend on Switch,
+    // so it would read BACKEND_NULL -> "Null").
+    return "deko3d";
+#endif
     switch (aurora_get_backend()) {
     case BACKEND_D3D11: return "Direct3D 11";
     case BACKEND_D3D12: return "Direct3D 12";
@@ -626,23 +632,42 @@ void DrawRebindPrompt() {
             : g_rebind.kind == RebindKind::MuteHotkey
                 ? "Press a keyboard key."
                 : "Press a keyboard key or click a mouse button.");
+#if !defined(__SWITCH__)  // No Backspace/Delete/Escape/F-keys on Switch
         ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
         ImGui::TextUnformatted("Escape can be bound. F1, F2 and F10 are reserved.");
+#endif
         const float remaining = std::chrono::duration<float>(g_rebind.deadline - Clock::now()).count();
+#if defined(__SWITCH__)
+        // A timeout just cancels on Switch (unbinding is X on a mapping row).
+        ImGui::Text("Cancelling in %d seconds", std::max(0, static_cast<int>(std::ceil(remaining))));
+#else
         ImGui::Text("Unmapped in %d seconds", std::max(0, static_cast<int>(std::ceil(remaining))));
+#endif
         const bool clear = ImGui::Button("Clear mapping");
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) g_rebind.active = false;
         ImGui::SetItemDefaultFocus();
         const ImGuiContext& g = *ImGui::GetCurrentContext();
+        // B is not Cancel for a controller rebind: every pad button, B
+        // included, is a binding candidate. The dialog's exits on Switch
+        // are a capture or the 10 s timeout, which now just cancels
+        // (see below) instead of unmapping, so no Cancel key is needed.
         if (g_rebind.kind != RebindKind::Controller && ImGui::IsKeyPressed(ImGuiKey_NavGamepadCancel, false)) {
             g_rebind.active = false;
         }
         // UI clicks must not become mouse bindings (buttons activate on release).
         const bool overControl = ImGui::IsAnyItemHovered();
         if (g_rebind.active && (clear || remaining <= 0.0f)) {
+#if defined(__SWITCH__)
+            // On Switch a timeout just cancels: unbinding is its own
+            // action (X on a mapping row), so a missed 10 s window must
+            // not destroy the binding. (Clear mapping is mouse-only and
+            // unreachable on Switch; the timeout is the only way here.)
+            g_rebind.active = false;
+#else
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED
                                                                   : static_cast<uint32_t>(PAD_KEY_INVALID));
+#endif
         } else if (g_rebind.active && SDL_GetKeyboardFocus() != nullptr && g_rebind.kind != RebindKind::Controller) {
             int count = 0;
             const bool* keys = SDL_GetKeyboardState(&count);
@@ -656,7 +681,16 @@ void DrawRebindPrompt() {
                 if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
                     (mouse & ~g_rebind.mouse & (1u << (i - 1))) != 0) CompleteRebind(static_cast<uint32_t>(-i - 1));
             g_rebind.mouse = mouse;
+#if defined(__SWITCH__)
+        // No keyboard focus on Switch: the SDL shim hardcodes
+        // SDL_GetKeyboardFocus() to NULL (no keyboard, no window), so
+        // requiring it would veto controller capture outright. The branch
+        // polls the shim's one gamepad directly, as the Horizon NewFrame
+        // already does every frame.
+        } else if (g_rebind.active && g_rebind.kind == RebindKind::Controller) {
+#else
         } else if (g_rebind.active && SDL_GetKeyboardFocus() != nullptr && g_rebind.kind == RebindKind::Controller) {
+#endif
             auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
             if (pad != nullptr) {
                 for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
@@ -914,11 +948,19 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
         OverlayTheme::Toggle("Original Xbox controls", &xboxLayout)) {
         RuntimeConfigFile::SetXboxOriginalLayout(xboxLayout);
     }
+#if defined(__SWITCH__)
+    OverlayTheme::Hint("On: B jump, Y head smash, A dig / enter / talk and back in menus, X on-screen display, ZL gum, "
+                       "ZR run, White soap bubble (L), Black sneak (R), Plus pause; Black and White work together "
+                       "with the triggers. The hints say so too from the next level load. Off (GameCube): A head smash and "
+                       "back, Y dig, R + ZL bubble, R + ZR sneak. Gamepads only; the button mapping below stays in GameCube "
+                       "buttons either way.");
+#else
     OverlayTheme::Hint("On: A jump, X head smash, B dig / enter / talk and back in menus, Y on-screen display, LT gum, "
                        "RT run, White soap bubble (LB), Black sneak (RB), Start pause; Black and White work together "
                        "with the triggers. The hints say so too from the next level load. Off (GameCube): B head smash and "
                        "back, X dig, Z + L bubble, Z + R sneak. Gamepads only; the button mapping below stays in GameCube "
                        "buttons either way.");
+#endif
     if (RuntimeConfigFile::XboxOriginalLayout()) {
         DrawXboxButtonSettings();
     }
@@ -1041,9 +1083,18 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
     }
 
     OverlayTheme::SectionTitle("Button mapping");
+#if defined(__SWITCH__)
+    ImGui::TextDisabled("ZL = left trigger. ZR = right trigger.");
+    ImGui::TextDisabled("L = left shoulder. R = right shoulder.");
+#else
     ImGui::TextDisabled("LT / L2 = left trigger. RT / R2 = right trigger.");
     ImGui::TextDisabled("LB / L1 = left shoulder. RB / R1 = right shoulder.");
+#endif
+#if defined(__SWITCH__)
+    ImGui::TextDisabled("Select a binding to rebind it. X unbinds. No input for 10 seconds cancels.");
+#else
     ImGui::TextDisabled("Click a binding, then press an input. No input for 10 seconds clears it.");
+#endif
     const float bindingWidth = ImGui::CalcTextSize("Right shoulder (RB / R1)").x +
                                ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
@@ -1090,6 +1141,18 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
         if (ImGui::Button(primaryCaption.c_str(), ImVec2(bindingWidth, 0.0f))) {
             BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label);
         }
+#if defined(__SWITCH__)
+        // X on a focused row unbinds that binding: the same apply +
+        // persist as a rebind to "off", without opening the dialog.
+        // X (GamepadFaceUp) is free on this page: the Horizon NewFrame
+        // feeds it, and no overlay action uses it (verified tree-wide).
+        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+            PADSetButtonMapping(selectedGamePort, {PAD_NATIVE_BUTTON_DISABLED, kControllerButtons[i].padButton});
+            writeBinding(i, PAD_NATIVE_BUTTON_DISABLED,
+                         altIt != nullptr ? altIt->nativeButton : PAD_NATIVE_BUTTON_INVALID);
+            PADSerializeMappings();
+        }
+#endif
         drawThreshold(mappingIt, false);
         ImGui::EndGroup();
         if (altIt != nullptr) {
@@ -1114,6 +1177,14 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
                 if (ImGui::Button(altCaption.c_str(), ImVec2(bindingWidth, 0.0f))) {
                     BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, true);
                 }
+#if defined(__SWITCH__)
+                // X on a focused row unbinds that (second) binding.
+                if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+                    PADSetAltButtonMapping(selectedGamePort, {PAD_NATIVE_BUTTON_DISABLED, kControllerButtons[i].padButton});
+                    writeBinding(i, mappingIt->nativeButton, PAD_NATIVE_BUTTON_DISABLED);
+                    PADSerializeMappings();
+                }
+#endif
                 drawThreshold(altIt, true);
                 ImGui::EndGroup();
             }
@@ -1122,7 +1193,9 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
         ImGui::TextUnformatted(kControllerButtons[i].label);
         ImGui::PopID();
     }
+#if !defined(__SWITCH__)  // F3: Expressions are keyboard-only (InputText + Dolphin import); no text entry on Switch.
     DrawExpressionSettings();
+#endif
 }
 
 void DrawAudioSettings() {
@@ -1207,53 +1280,6 @@ void DrawAudioSettings() {
         ImGui::SetTooltip(
             "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
             "suspect an audio problem; the mix then runs inline as it used to.");
-    }
-}
-
-// LAN Play: this PC's addresses for other players, and the devices asked for rooms directly
-// (Tailscale doesn't carry broadcasts; netplay_lobby.h). Peers from `tailscale status` are asked
-// anyway; this is for typing in a device's Tailscale name or address by hand.
-void DrawLanPlaySettings() {
-    static std::vector<std::string> ownAddresses;
-    static uint64_t ownAddressesAt = 0;
-    if (ownAddressesAt == 0 || SDL_GetTicks() - ownAddressesAt > 2000) {
-        ownAddresses = NetplayLobby::OwnAddresses();
-        ownAddressesAt = SDL_GetTicks();
-    }
-    ImGui::TextUnformatted("Rooms are found on your Wi-Fi by themselves, and over Tailscale through");
-    ImGui::TextUnformatted("the devices in `tailscale status` and the ones below.");
-    ImGui::Separator();
-    ImGui::TextUnformatted("This PC (tell other players one of these):");
-    for (const auto& address : ownAddresses) {
-        ImGui::BulletText("%s%s", address.c_str(), address.rfind("100.", 0) == 0 ? "  (Tailscale)" : "");
-    }
-    ImGui::Separator();
-    ImGui::TextUnformatted("Devices asked for rooms directly:");
-    const auto known = NetplayLobby::KnownDevices();
-    if (known.empty()) {
-        ImGui::TextDisabled("none yet: playing together adds them");
-    }
-    for (const auto& device : known) {
-        ImGui::PushID(device.c_str());
-        if (ImGui::SmallButton("Remove")) {
-            NetplayLobby::RemoveKnownDevice(device);
-        }
-        ImGui::SameLine();
-        ImGui::TextUnformatted(device.c_str());
-        ImGui::PopID();
-    }
-    static char entry[128] = {};
-    static std::string result;
-    ImGui::SetNextItemWidth(OverlayTheme::Px(260.0f));
-    const bool submitted = ImGui::InputTextWithHint("##add-device", "Tailscale name or address", entry, sizeof(entry),
-                                                    ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    if ((ImGui::Button("Add") || submitted) && entry[0] != '\0') {
-        result = NetplayLobby::AddKnownDevice(entry) ? std::string("Added ") + entry : "Already in the list, or not a name";
-        entry[0] = '\0';
-    }
-    if (!result.empty()) {
-        ImGui::TextDisabled("%s", result.c_str());
     }
 }
 
@@ -1525,11 +1551,33 @@ void DrawVideoSettings() {
 #endif
 
     SectionTitle("Smoothness");
+#if defined(__SWITCH__)
+    // The Switch has no launcher: the frame rate lives here. It is read at boot,
+    // so a change takes effect after a restart.
+    static constexpr std::array<const char*, 2> kFrameRateModes{
+        "30 fps (original)", "60 fps",
+    };
+    const bool frameRate60 = RuntimeConfigFile::Fps60();
+    RowLabel("Frame rate", labelWidth, controlWidth);
+    if (ImGui::BeginCombo("##framerate", kFrameRateModes[frameRate60 ? 1 : 0])) {
+        for (int mode = 0; mode < static_cast<int>(kFrameRateModes.size()); ++mode) {
+            const bool selected = (mode == 1) == frameRate60;
+            if (ImGui::Selectable(kFrameRateModes[static_cast<size_t>(mode)], selected) && !selected) {
+                RuntimeConfigFile::SetFps60(mode == 1);
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    Hint("Takes effect after a restart: the game reads the frame rate once, at boot.");
+#endif
     constexpr std::array<const char*, 3> kFrameInterpolationModes{
         "Off", "120 FPS", "180 FPS",
     };
     bool frameInterpolationModeChanged = false;
-    // At 30 fps the mode is Off (RuntimeConfigFile::FrameInterpolationFps). fps60 can't change while the game runs.
+    // At 30 fps the mode is Off (RuntimeConfigFile::FrameInterpolationFps). fps60 takes effect after a restart.
     const bool frameInterpolationLocked = !RuntimeConfigFile::Fps60();
     RowLabel("Frame interpolation", labelWidth, controlWidth);
     ImGui::BeginDisabled(frameInterpolationLocked);
@@ -1557,8 +1605,15 @@ void DrawVideoSettings() {
             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
         }
     }
+#if defined(__SWITCH__)
+    // P1: no launcher on Switch; the Frame rate row that sets it is one section above.
+    // (Two sentences, not the brief's em dash: Brandon's no-em-dash rule for player-facing copy.)
+    Hint(frameInterpolationLocked ? "Only works at 60 fps. Set Frame rate above to 60 fps."
+                                  : "Experimental: you might see visual artifacts.");
+#else
     Hint(frameInterpolationLocked ? "Only works at 60 fps, so it stays off at 30 fps. The launcher sets the frame rate."
                                   : "Experimental: you might see visual artifacts.");
+#endif
     {
         // A strength set by hand in Config.toml that is none of the levels shows as its percentage.
         const int percent = std::clamp(RuntimeConfigFile::MotionBlur(), 0, 100);
@@ -1583,6 +1638,11 @@ void DrawVideoSettings() {
     }
     if (Toggle("Show FPS", &g_showFps)) {
         RuntimeConfigFile::SetShowFps(g_showFps);
+    }
+    // P5: the Frametime graph's only Switch UI was the netplay Settings tab, which F1
+    // gates out; the F10 Video page row keeps it reachable. Same shape as Show FPS.
+    if (Toggle("Frametime graph", &g_frameGraph)) {
+        RuntimeConfigFile::SetFrameGraph(g_frameGraph);
     }
 #if defined(__APPLE__)
     const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
@@ -1670,6 +1730,10 @@ void DrawVideoSettings() {
 #endif
 
     SectionTitle("Advanced");
+    // P4: the renderer line sits above the last toggles, not below them. It is a plain
+    // TextDisabled (not focusable), so below the last toggle the D-pad walk never scrolls
+    // it into view; the child window is already as tall as the board allows.
+    ImGui::TextDisabled("Graphics API: %s", GraphicsApiDisplayName());
     if (Toggle("Disable copy filter", &g_disableCopyFilter)) {
         aurora_set_disable_copy_filter(g_disableCopyFilter);
         RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
@@ -1678,7 +1742,6 @@ void DrawVideoSettings() {
         aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
         RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
     }
-    ImGui::TextDisabled("Graphics API: %s", GraphicsApiDisplayName());
 }
 
 // The last frames' times (the UI's frame is the presented one), for the graph.
@@ -1906,20 +1969,20 @@ void CopyScreenshotToClipboard(std::filesystem::path file, void* owner) {
 
 // The settings board (F10): on the left a column of Resume, the pages as planks and Quit Game, the page's settings on
 // the right, and the keys + build ID at the bottom. With a controller: A opens a page, B goes back, LB / RB change the page.
-enum class Page { Video, Audio, Controls, LanPlay, Cheats, Update, About };
+enum class Page { Video, Audio, Controls, Cheats, Update, About };
 struct PageItem {
     Page page;
     const char* label;
 };
 #if defined(__SWITCH__)
 // Switch: Cheats joins the list (the dev menu's edits; there is no keyboard for F8 here).
-constexpr std::array<PageItem, 7> kPages = {{
-    {Page::Video, "Video"}, {Page::Audio, "Audio"}, {Page::Controls, "Controls"}, {Page::LanPlay, "LAN Play"},
+constexpr std::array<PageItem, 6> kPages = {{
+    {Page::Video, "Video"}, {Page::Audio, "Audio"}, {Page::Controls, "Controls"},
     {Page::Cheats, "Cheats"}, {Page::Update, "Update"}, {Page::About, "About"},
 }};
 #else
-constexpr std::array<PageItem, 5> kPages = {{
-    {Page::Video, "Video"}, {Page::Audio, "Audio"}, {Page::Controls, "Controls"}, {Page::LanPlay, "LAN Play"},
+constexpr std::array<PageItem, 4> kPages = {{
+    {Page::Video, "Video"}, {Page::Audio, "Audio"}, {Page::Controls, "Controls"},
     {Page::About, "About"},
 }};
 #endif
@@ -1941,7 +2004,13 @@ void DrawAboutPage() {
     }
 #endif
     SectionTitle("This build");
+#if defined(__SWITCH__)
+    // The Switch release version (FW_BAKED_VERSION, from FW_SWITCH_VERSION), not the
+    // FrightWorks PC version BuildInfo reports (launcher csproj <Version>).
+    ImGui::Text("Version %s", Updater::Current().c_str());
+#else
     ImGui::Text("Version %s", BuildInfo::Version());
+#endif
     if (!BuildInfo::Release() && BuildInfo::Commit()[0] != '\0') {
         ImGui::Text("Branch %s, commit %s", BuildInfo::Branch(), BuildInfo::Commit());
         if (BuildInfo::Changes()[0] != '\0') {
@@ -1954,7 +2023,7 @@ void DrawAboutPage() {
     SectionTitle("Buttons");
     const std::array<std::pair<const char*, const char*>, 4> keys = {{
         {"Hold -", "Settings (this board) / back to the game"},
-        {"A / B", "A opens a page, B goes back to the page list, then back to the game"},
+        {"B / A", "B opens a page, A goes back to the page list, then back to the game"},
         {"L / R", "Change the page here"},
         {"Capture", "Screenshot (the console's own)"},
     }};
@@ -2047,7 +2116,6 @@ void DrawPage(Page page) {
         DrawControllerSettings();
         DrawRebindPrompt();
         break;
-    case Page::LanPlay: DrawLanPlaySettings(); break;
     case Page::Cheats: no100f_devmenu::DrawCheats(); break;
     case Page::Update:
 #if defined(__SWITCH__)
@@ -2225,7 +2293,7 @@ void DrawTopBar() {
 #if defined(__SWITCH__)
         const size_t firstKey = 0;
         const std::array<std::pair<const char*, const char*>, 3> footerKeys = {{
-            {onTabs ? "A / B" : "B", onTabs ? "open / close" : "back to pages"},
+            {onTabs ? "B / A" : "A", onTabs ? "open / close" : "back to pages"},
             {"Hold -", "back to the game"}, {"L / R", "page"},
         }};
 #else
@@ -2245,7 +2313,14 @@ void DrawTopBar() {
             ImGui::SameLine(0.0f, Px(5));
             ImGui::TextDisabled("%s", footerKeys[i].second);
         }
+#if defined(__SWITCH__)
+        // The Switch release version (FW_BAKED_VERSION), not the
+        // FrightWorks PC version BuildInfo reports.
+        const std::string buildStr = Updater::Current();
+        const char* build = buildStr.c_str();
+#else
         const char* build = BuildInfo::Id();
+#endif
         const float buildWidth = ImGui::CalcTextSize(build).x;
         if (ImGui::GetItemRectMax().x + Px(20) < p0.x + right - buildWidth) {
             ImGui::SetCursorPos(ImVec2(right - buildWidth, footerY));
@@ -2313,7 +2388,14 @@ void DrawDevMark() {
     list->PushClipRectFullScreen();
     ImFont* heading = Heading();
     ImFont* small = Small();
+#if defined(__SWITCH__)
+    // The Switch release version (FW_BAKED_VERSION), not the
+    // FrightWorks PC version BuildInfo reports.
+    const std::string buildStr = Updater::Current();
+    const char* build = buildStr.c_str();
+#else
     const char* build = BuildInfo::Id();
+#endif
     const ImVec2 buildSize = small->CalcTextSizeA(small->FontSize, FLT_MAX, 0.0f, build);
     const ImVec2 devSize = heading->CalcTextSizeA(heading->FontSize, FLT_MAX, 0.0f, "DEV");
     const float margin = Px(10);
@@ -2942,11 +3024,13 @@ void Draw() noexcept {
     ImGui::GetIO().ConfigNavSwapGamepadButtons = true;
 #endif
     g_hdrCalibrationFrame = {};
+#if !defined(__SWITCH__)  // P6: the Wii Remote driver is never enabled on Switch; Poll() returns at once.
     // Also drive the Wii Remote rescan from here: PADRead runs it too, but this
     // runs once per presented frame whatever the game is doing (e.g. sitting in
     // its "communications interrupted" prompt without polling pads). Same guest
     // thread as PADRead, so no concurrent access to the scanner's state.
     WiiRemoteInput::Poll();
+#endif
     ApplyConfiguredMappings();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();

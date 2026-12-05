@@ -13,19 +13,21 @@ namespace Translator.Core.CodeGen;
 /// a pump-free poll on callback-maintained state deadlocks against the
 /// emulator: nothing it executes ever reaches a delivery point. The cure is a
 /// check emitted by the translator itself, immediately before the backward
-/// goto of a cycle the planner can prove call-free:
+/// goto of a convicted cycle the planner can prove transparent (direct translated calls included, N8RD §4.1 allowlist):
 ///
-///     if (GuestSafepointRequested()) GuestSafepointServe(ctx, 0x&lt;TARGET&gt;u);
+///     if (GuestRetraceDue()) GuestSafepointServe(ctx, 0x&lt;TARGET&gt;u);
 ///     goto loc_&lt;TARGET&gt;;
 ///
 /// The serve runs on the spinning thread's own execution, under the runtime's
-/// deferred-callback discipline; when the request flag is clear the check is
+/// deferred-callback discipline; when the due flag is clear the check is
 /// one relaxed atomic load and one predicted branch per qualifying loop
 /// iteration, and exactly zero everywhere else. No register write-back or
 /// reload brackets the call: the delivery entries seed their private callback
 /// context from the ambient ctx's r1/r2/r13/FP-mode fields, which are
-/// ABI-invariant inside a function body, and the spinner's remaining registers
-/// are host locals an ordinary host call preserves.
+/// current at the check (ABI-invariant in a call-free body; re-synced by
+/// the call-boundary write-back and reload in a call-containing one), and
+/// the spinner's remaining registers are host locals an ordinary host
+/// call preserves.
 ///
 /// Classification is conservative in the direction the design requires: a
 /// missed cycle is a missed safepoint, never a wrong one. An edge is planned
@@ -33,8 +35,9 @@ namespace Translator.Core.CodeGen;
 /// in layout order, target guest address at or below the branch block's), and
 /// (b) every instruction on the natural loop the edge closes — the target
 /// block plus every block that reaches the branch block without passing
-/// through the target — lowers to an expression or a FORCE_INLINE memory
-/// helper (see <see cref="IsSafepointTransparentInstruction"/>). Functions whose bodies
+/// through the target — lowers to an expression, a FORCE_INLINE memory
+/// helper, or a direct call to a translated guest function
+/// (see <see cref="IsSafepointTransparentInstruction"/>). Functions whose bodies
 /// can be re-entered mid-block through ctx-&gt;lr dispatch get no plan at all:
 /// no static cycle statement holds for them (the flag-elision abandon
 /// precedent).
@@ -59,6 +62,18 @@ public sealed partial class CxxLinearCodeGenerator
 
         public bool Covers(string block, string target) => _edges.Contains((block, target));
     }
+
+    /// <summary>
+    /// The convicted serve targets (N8RD §4.1): the only back-edge
+    /// destinations that get an emitted check. A site joins only on an
+    /// observed spin; the list is the seven targets the load wedge was
+    /// proven on (851C/859C/85B4 in func_800D8164, 877C/8784 in
+    /// func_800D875C, 86A0/86AC in func_800D85EC).
+    /// </summary>
+    private static readonly HashSet<uint> ConvictedSafepointTargets = new()
+    {
+        0x800D851Cu, 0x800D859Cu, 0x800D85B4u, 0x800D877Cu, 0x800D8784u, 0x800D86A0u, 0x800D86ACu,
+    };
 
     private static SafepointPlan PlanSafepoints(
         uint entryPoint,
@@ -150,6 +165,12 @@ public sealed partial class CxxLinearCodeGenerator
                     continue;
                 }
 
+                if (!ConvictedSafepointTargets.Contains(toAddress))
+                {
+                    SafepointCensus.RecordRejected("not_convicted");
+                    continue;
+                }
+
                 if (edges.Add((blocks[from].Label, targetLabel)))
                 {
                     sites.Add((fromAddress, toAddress));
@@ -213,8 +234,8 @@ public sealed partial class CxxLinearCodeGenerator
 
     /// <summary>
     /// The natural loop of the back-edge branch -&gt; target: the target block
-    /// plus every block that can reach the branch block without passing
-    /// through the target. Null when the target cannot reach the branch
+    /// plus every block on some path from the target to the branch that does
+    /// not pass through the target again. Null when the target cannot reach the branch
     /// block at all, i.e. the edge closes no cycle. Two simpler scans were
     /// tried and rejected on census evidence: a layout-range scan (the
     /// design sketch's wording) both over-rejects — the emitter interleaves
@@ -222,11 +243,15 @@ public sealed partial class CxxLinearCodeGenerator
     /// between a loop head and its compare block — and under-rejects, since
     /// a call whose block sits outside the range can still lie on the cycle
     /// path, which would break the design's invariant that a wrong safepoint
-    /// never happens; and the strongly-connected set (blocks reachable from
-    /// the target that can reach the branch) over-rejects nested loops,
-    /// letting an outer loop's call poison an inner loop's edge even though
-    /// the inner cycle never executes it. The natural loop is exactly the
-    /// set of blocks an iteration of this cycle can execute.
+    /// never happens; and a backward-only walk (every block that can reach
+    /// the branch) over-includes the function prologue, whose blocks feed
+    /// the loop head but never execute per iteration. The set below is
+    /// therefore the strongly-connected set (blocks reachable from the
+    /// target that can reach the branch): a subset of the backward-only
+    /// set, so it can only add planned sites, never remove one. It still
+    /// admits outer-loop blocks for a nested edge (reachable from the inner
+    /// target through the fallthrough), which is conservative in the
+    /// required direction.
     /// </summary>
     private static SortedSet<int>? CycleBlocks(
         IReadOnlyList<List<int>> successors,
@@ -256,6 +281,15 @@ public sealed partial class CxxLinearCodeGenerator
             return null;
         }
 
+        // Intersect with the forward set: a block belongs to this cycle only
+        // if it is reachable from the target as well as able to reach the
+        // branch. Without the intersection the backward walk admits the
+        // function prologue (blocks that feed the loop head but never execute
+        // per iteration), and a prologue instruction can veto the edge: the
+        // 851C edge of func_800D8164 was vetoed by its entry block's
+        // stack-frame range resolution on exactly that ground. The
+        // intersection can only shrink the cycle, so it can only add planned
+        // sites, never remove one.
         var cycle = new SortedSet<int> { target };
         if (branch != target)
         {
@@ -263,6 +297,11 @@ public sealed partial class CxxLinearCodeGenerator
             while (stack.Count > 0)
             {
                 var block = stack.Pop();
+                if (!forward.Contains(block))
+                {
+                    continue;
+                }
+
                 if (!cycle.Add(block))
                 {
                     continue;
@@ -296,15 +335,19 @@ public sealed partial class CxxLinearCodeGenerator
     }
 
     /// <summary>
-    /// True when the instruction's lowering in EmitInstruction is an expression
-    /// or a FORCE_INLINE memory helper, so a cycle containing only transparent
-    /// instructions executes no call: the guest can spin in it forever without
-    /// reaching any existing delivery point, which is exactly the safepoint's
-    /// class. The whitelist is the proven-inline families (assign/binary,
-    /// plain and resolved loads/stores, phi, comment, CR-field writes) plus
-    /// the pure control transfers (jump/branch, whose lowering is a condition
-    /// expression and a goto). Everything else disqualifies by default:
-    /// <see cref="IrCall"/> and <see cref="IrIndirectCall"/> are calls;
+    /// True when the instruction's lowering in EmitInstruction is an expression,
+    /// a FORCE_INLINE memory helper, or a direct call to a translated guest
+    /// function, so a cycle containing only transparent instructions executes
+    /// no call except to translated guest code: the guest can spin in it
+    /// forever without reaching any existing delivery point, which is exactly
+    /// the safepoint's class. The whitelist is the proven-inline families
+    /// (assign/binary, plain and resolved loads/stores, phi, comment,
+    /// CR-field writes) plus the pure control transfers (jump/branch, whose
+    /// lowering is a condition expression and a goto) plus a direct translated
+    /// call (IrCall whose Target parses as a guest address). Everything else
+    /// disqualifies by default: <see cref="IrIndirectCall"/> is an indirect
+    /// call; an <see cref="IrCall"/> whose Target does not parse as an
+    /// address is a named runtime helper;
     /// <see cref="IrResolveGuestMemoryRange"/> lowers to a real runtime call
     /// (MemoryInline::ResolveRangeHost); <see cref="IrJumpTable"/>'s default
     /// case calls InvokeIndirectJump; <see cref="IrIndirectJump"/>,
@@ -317,6 +360,17 @@ public sealed partial class CxxLinearCodeGenerator
     /// trace alone and coverage was zero, including all six hand-emitted sites
     /// the design validated, whose cycles bear trace markers in the IR exactly
     /// as they bear none in the emitted code.
+    /// A direct translated call is transparent because the check sits in the
+    /// branch block after every call in the cycle has returned; the generator
+    /// writes the live register set back to ctx before each guest call and
+    /// reloads it after, so the seed fields are current at the check; and the
+    /// callee is translated guest code that cannot touch the host request
+    /// flag the check reads. The function-level guard already abandons any
+    /// function containing a call to a non-returning or lr-continuation
+    /// target, so in a planned function every address-target call returns.
+    /// The 851C cycle of func_800D8164 is the proving instance: it calls
+    /// func_800166C0, func_800441D0 and func_800AC8E0 per iteration, and the
+    /// call-free rule rejected it, losing the proven check.
     /// </summary>
     private static bool IsSafepointTransparentInstruction(IrInstruction instruction) => instruction switch
     {
@@ -327,6 +381,7 @@ public sealed partial class CxxLinearCodeGenerator
         IrResolvedLoadPair or IrResolvedStorePair or
         IrPhi or IrComment or IrSetCrField or IrTracePpc or
         IrJump or IrBranch => true,
+        IrCall call => TryParseAddress(call.Target, out _),
         _ => false,
     };
 
@@ -364,7 +419,7 @@ public sealed partial class CxxLinearCodeGenerator
             return;
         }
 
-        sb.AppendLine($"{pad}if (GuestSafepointRequested()) GuestSafepointServe(ctx, 0x{targetAddress:X8}u);");
+        sb.AppendLine($"{pad}if (GuestRetraceDue()) GuestSafepointServe(ctx, 0x{targetAddress:X8}u);");
     }
 
     /// <summary>

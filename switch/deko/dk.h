@@ -230,7 +230,6 @@ struct Diag {
     bool fix2 = false;         // Fix 2: present-time completion synthesis in runtime hle/vi.cpp (sets SCOOBY_FIX2=1)
     bool heapWatch = false;    // heap-list canary: [heapwatch] read-only OS heap list sampler in runtime hle/vi.cpp (sets SCOOBY_HEAPWATCH=1)
     bool dispWatch = false;    // display-state watch: [dispwatch] dispatcher-entry log + display pool/mode sampler in runtime hle/vi.cpp (sets SCOOBY_DISPWATCH=1)
-    bool safePoint = false;    // executor safepoint: gate + handler in runtime hle/vi.cpp, checks hand-emitted in shard_9e6d (sets SCOOBY_SAFEPOINT=1)
     bool spinWatch = false;    // spinner PC watch: gate-open thread-PC sampler in runtime hle/vi.cpp + guest_profiler.cpp (sets SCOOBY_SPINWATCH=1)
     bool phaseTime = false;    // phasetime: per-phase frame telemetry - [phase] spans + thread/audio totals (sets SCOOBY_PHASETIME=1)
 };

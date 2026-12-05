@@ -940,8 +940,19 @@ constexpr float kSettingsHeight = 440.0f, kSettingsWidth = 720.0f;
 void DrawSettingsTabs(const Canvas& c) {
     const float y = kSettingsHeight / 2 - 42.0f;
     const char* names[] = {"Video", "Keybinds"};
-    for (int tab = 0; tab < 2; ++tab) {
+#ifdef __SWITCH__
+    // F2: one tab on Switch -- the Keybinds tab is keyboard-only and gated out. The single
+    // Video tab is centred; it stays the cursor-0 row, as on PC.
+    const int tabCount = 1;
+#else
+    const int tabCount = 2;
+#endif
+    for (int tab = 0; tab < tabCount; ++tab) {
+#ifdef __SWITCH__
+        const float x = 0.0f;
+#else
         const float x = tab == 0 ? -125.0f : 125.0f;
+#endif
         Button(c, names[tab], x, y, 220, g_ui.cursor == 0 && g_settingsTab == tab, g_settingsTab == tab, g_ui.frame);
         AddHitEvent(x, y, 228, 60, 0, tab == 0 ? kEvLeft : kEvRight);
     }
@@ -1037,6 +1048,14 @@ void CloseSettings() {
 
 void HandleSettings(bool left, bool right, bool up, bool down, bool confirm, bool back) {
     if (Keybinds::Capturing() >= 0) {
+#if defined(__SWITCH__)
+        // F2 defence in depth: B cancels a key capture. On Switch the keyboard never
+        // answers, so without this the pad has no way out of "Press a key...".
+        if (back) {
+            Keybinds::CancelCapture();
+            return;
+        }
+#endif
         Keybinds::PollCapture();  // the keyboard is the capture's until a key is picked
         return;
     }
@@ -1051,6 +1070,10 @@ void HandleSettings(bool left, bool right, bool up, bool down, bool confirm, boo
         } else if (back) {
             CloseSettings();
         }
+#if defined(__SWITCH__)
+        // F2: one tab on Switch -- the Keybinds tab is gated out, so the tab can never leave Video.
+        g_settingsTab = 0;
+#endif
         return;
     }
     if (back) {
@@ -1718,7 +1741,13 @@ void Draw() {
         }
     }
     // The LAN / Couch toggle: on the file select while it waits for a pick (also under LAN's windows).
+#if defined(__SWITCH__)
+    // F1: no LAN on Switch -- the toggle (and its Settings gear) stay out, matching the
+    // overlay LAN Play page strip. The game keeps its file-select presses.
+    g_ui.toggleShown = false;
+#else
     g_ui.toggleShown = scene == kSceneGameSetup && fileWaiting && g_ui.screen != Screen::Count;
+#endif
     if (!g_ui.toggleShown) {
         g_ui.toggleFocus = false;
     }
@@ -1758,8 +1787,16 @@ void Draw() {
                               kind == 2;
         g_ui.menuSettingsShown = scene == kSceneWorldMap && kind == 1;
     }
+#if defined(__SWITCH__)
+    // F1: no netplay Settings on Switch -- the pause gear and the world-map + menu
+    // Settings button stay out, so the pause and world-map menus are the game's own.
+    g_ui.pauseGearShown = false;
+    g_ui.menuSettingsShown = false;
+#endif
     if (scene == kSceneWorldMap) {
+#if !defined(__SWITCH__)  // F1: ApplyMenuLayout grows/shifts the menu for a Settings button gated out on Switch.
         ApplyMenuLayout();
+#endif
         static const bool dumpMap = std::getenv("NO100F_DUMP_WMAP") != nullptr;
         static int dumpFrame = 0;
         if (dumpMap && ++dumpFrame % 600 == 0) {
@@ -1816,7 +1853,9 @@ void Draw() {
         }
         if (scene == kSceneWorldMap) {
             ++g_ui.frame;
+#if !defined(__SWITCH__)  // F1: the world-map + menu Settings button is gated out on Switch.
             DrawMenuSettings(list);
+#endif
         }
         return;
     }

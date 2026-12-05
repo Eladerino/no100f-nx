@@ -67,7 +67,7 @@ set(FW_SWITCH_IMGUI_DIR "" CACHE PATH
 # the baked version the updater compares against (FW_BAKED_VERSION). The value is
 # set at release-cut time; "0.0.1" is the existing literal, kept so the mechanism
 # is proven before any release is tagged.
-set(FW_SWITCH_VERSION "0.0.1" CACHE STRING "Switch: NACP version and baked updater version")
+set(FW_SWITCH_VERSION "0.1.0" CACHE STRING "Switch: NACP version and baked updater version")
 
 set(DEVKITPRO_ROOT "$ENV{DEVKITPRO}" CACHE PATH "devkitPro installation root")
 if(NOT DEVKITPRO_ROOT)
@@ -448,6 +448,34 @@ function(fw_switch_configure_products)
                 target_compile_options(${_fw_pgo_target} PRIVATE ${_fw_pgo_use_flags})
             endif()
         endforeach()
+        # N8 boot-fix (Dec 2 2026, desk N8-BOOTFAIL-DESK.md sec 4/6): the pgo-use
+        # link dropped 260 translated guest functions. --gc-sections comes from
+        # libnx switch.specs (devkitPro in the build image, not this tree) and,
+        # with -ffunction-sections + -fprofile-use cold-splitting, zero-count
+        # functions land in .text.unlikely.func_* and are GC'd because nothing
+        # links to them directly (they are reached only via the runtime registry
+        # in InvokeDirectCpu). The PGO fit check does not catch it (14284/14284
+        # passed with 260 missing).
+        # Fix (a) tried first -- -Wl,--no-gc-sections on the WiiCompiled link --
+        # FAILED the link: with GC off, dead absl synchronization code is kept
+        # whose references (LowLevelAlloc::Alloc/Free, CreateThreadIdentity,
+        # AbslInternalPerThreadSemPost/Wait) have NO definition in any linked
+        # archive (0 hits in either archived ELF either); GC was masking them.
+        # Fix (b), this one: keep GC on for everything else and KEEP just the
+        # guest-function sections, via our own copy of libnx switch.ld
+        # (switch/cmake/no100f-switch.ld, +2 KEEP lines) selected by our own
+        # specs file (switch/cmake/no100f-switch.specs). The specs file defines
+        # *link: WITHOUT the leading '+' so it replaces the image specs file's
+        # *link: outright (it is passed after it on the link line); the -T in it
+        # points at /work/switch/cmake/no100f-switch.ld, where build-switch.sh
+        # rsyncs switch/. Verified on the desk with tiny objects (n8bf-11):
+        # .text.func_* and .text.unlikely.func_* both retained, control absent.
+        # The guest-function survival gate (new pgo-use ELF vs capture ELF
+        # func_8* diff must be 0 missing) verifies it after every pgo-use build.
+        # Scoped to FW_PGO_USE: the capture build keeps the functions alive via
+        # their __llvm_prf counter references, and non-PGO builds do not
+        # cold-split them into .text.unlikely.
+        target_link_options(WiiCompiled PRIVATE "-specs=/work/switch/cmake/no100f-switch.specs")
         message(STATUS
             "no100f-nx: PGO USE build: profile ${FW_PGO_PROFILE} sha ${_fw_pgo_profile_sha} (trained on tree "
             "${_fw_pgo_commit}, clang ${_fw_pgo_clang_major}, scope ${_fw_pgo_scope}); "
@@ -546,7 +574,7 @@ function(fw_switch_configure_products)
     target_link_options(WiiCompiled PRIVATE "LINKER:--wrap=_write_r")
     target_link_options(WiiCompiled PRIVATE "LINKER:-Map=${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.map")
     nx_generate_nacp("${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nacp"
-        NAME "FrightWorks" AUTHOR "FrightWorks contributors" VERSION "${FW_SWITCH_VERSION}")
+        NAME "Scooby-Doo! Night of 100 Frights" AUTHOR "FrightWorks contributors" VERSION "${FW_SWITCH_VERSION}")
     nx_create_nro(WiiCompiled
         OUTPUT "${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nro"
         NACP "${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nacp")

@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -738,6 +740,11 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         }
         lines.push_back(std::move(line));
     }
+    // The file must not be open when it is deleted: Horizon does
+    // not unlink a file the process has open (the delete reports
+    // success but the entry persists, and the rename then fails
+    // with EIO — 17/17 attempts, Dec 5 re-fly).
+    input.close();
 
     const std::string normalizedSection = Trim(section);
     const std::string normalizedKey = Trim(key);
@@ -793,6 +800,67 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
+#if defined(__SWITCH__)
+    // Switch: opening the existing Config.toml for truncation fails on the
+    // console ([runtime-config] Unable to write, 2/2 flight attempts, both
+    // directions), while the same directory is writable (the SQLite journals
+    // land there) and the file reads fine. Write the new content to a temp
+    // file beside it, remove the existing config, then rename the temp into
+    // place: Horizon rename cannot overwrite an existing destination (the
+    // rename over the config fails with EIO, flight Dec 5). The temp holds
+    // the complete new content first, so a failure leaves the old config or
+    // no config, never a half-written one. The errno is logged so a failure
+    // names its cause instead of only the path.
+    const std::filesystem::path tempPath = path.parent_path() / (path.filename().string() + ".tmp");
+    {
+        std::ofstream output(tempPath, std::ios::trunc);
+        if (!output) {
+            const int writeErrno = errno;
+            std::cerr << "[runtime-config] Unable to write " << PathToUtf8(tempPath) << " (errno " << writeErrno
+                      << ": " << std::strerror(writeErrno) << ")" << std::endl;
+            return false;
+        }
+        for (const auto& outputLine : lines) {
+            output << outputLine << '\n';
+        }
+        output.flush();
+        if (!output) {
+            const int writeErrno = errno;
+            std::cerr << "[runtime-config] Unable to write " << PathToUtf8(tempPath) << " (errno " << writeErrno
+                      << ": " << std::strerror(writeErrno) << ")" << std::endl;
+            std::filesystem::remove(tempPath, ec);
+            return false;
+        }
+    }
+    // Horizon FS rename does not overwrite an existing destination: remove
+    // it first (a missing destination is fine). The temp file already holds
+    // the complete new content.
+    std::error_code removeEc;
+    std::filesystem::remove(path, removeEc);
+    if (removeEc && removeEc != std::errc::no_such_file_or_directory) {
+        std::cerr << "[runtime-config] Unable to remove " << PathToUtf8(path)
+                  << " (" << removeEc.message() << ")" << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    std::error_code existsEc;
+    if (std::filesystem::exists(path, existsEc)) {
+        std::cerr << "[runtime-config] Unable to remove "
+                  << PathToUtf8(path) << " (still present after remove)"
+                  << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    ec.clear();
+    std::filesystem::rename(tempPath, path, ec);
+    if (ec) {
+        std::cerr << "[runtime-config] Unable to rename " << PathToUtf8(tempPath) << " to " << PathToUtf8(path)
+                  << " (" << ec.message() << ")" << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    return true;
+#else
     std::ofstream output(path, std::ios::trunc);
     if (!output) {
         std::cerr << "[runtime-config] Unable to write " << PathToUtf8(path) << std::endl;
@@ -802,6 +870,7 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         output << outputLine << '\n';
     }
     return static_cast<bool>(output);
+#endif
 }
 
 inline std::string FormatString(std::string_view value) {
@@ -1304,6 +1373,11 @@ inline uint32_t Msaa(uint32_t fallback = 1) {
 // NO100F: end the boot logo movies and the intro movie after their first frame (launcher "Skip intro movies").
 inline bool Fps60(bool fallback = false) {
     return Get().fps60.value_or(fallback);
+}
+
+inline bool SetFps60(bool value) {
+    Mutable().fps60 = value;
+    return WriteSetting("video", "fps60", value ? "true" : "false");
 }
 
 inline bool SkipIntro(bool fallback = false) {

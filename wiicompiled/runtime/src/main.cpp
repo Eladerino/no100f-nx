@@ -574,7 +574,21 @@ void ShutdownProcessTranscript(const char* how) {
     auto& state = GetProcessTranscriptState();
     // Once: a window close and a game reset can race to end the run.
     static std::atomic_flag s_ending = ATOMIC_FLAG_INIT;
-    if (!state.enabled || s_ending.test_and_set()) {
+    if (!state.enabled) {
+        // The transcript never enabled (Switch: InstallTranscriptPipe uses
+        // ::pipe(), which fails there, so restoreFailedSetup() set
+        // enabled=false and the body below never runs). The exit counters
+        // print was lost on every Switch run for that reason: the card's
+        // console.log holds only the 4 pre-pipe lines and no "ended" line.
+        // Print the counters directly to stderr (stderr.log) instead; the
+        // s_ending flag keeps a second shutdown call from printing twice.
+        // Statics are alive here (main() has not returned yet).
+        if (!s_ending.test_and_set()) {
+            RetraceDuePrintCounters();
+        }
+        return;
+    }
+    if (s_ending.test_and_set()) {
         return;
     }
 
@@ -628,6 +642,7 @@ void ShutdownProcessTranscript(const char* how) {
         state.file << "\n[runtime] process transcript ended: " << how << "\n";
         state.file.flush();
     }
+    RetraceDuePrintCounters();
     state.file.close();
     state.enabled = false;
 }
