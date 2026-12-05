@@ -12,7 +12,7 @@ The game's own code, from the USA GameCube disc, is translated ahead of time int
 
 ## Status
 
-Latest release **v0.0.2**, with the built-in updater.
+Latest release **v0.1.0**, with the built-in updater.
 It was boot-verified on hardware: it boots, loads a save, and spawns at Mystic Manor.
 
 - Boots and plays on real hardware: front end, title, menu, save load, and gameplay in Mystic Manor all work, and a full 12-leg patrol route runs end to end.
@@ -20,28 +20,30 @@ It was boot-verified on hardware: it boots, loads a save, and spawns at Mystic M
 - See Performance.
 - Not played start to finish.
 - Later areas are little tested; expect bugs there.
-- In progress, not in this release: a PGO build that stalls at boot, and a load-path stall that blocks loading a level on the dose line.
-- A redesigned retrace delivery is being worked on to fix both.
+- The redesigned retrace delivery is in this release: the PGO boot stall and the load-path stall are fixed by it. The redesign PGO line loaded 8 out of 8 times in flight testing, where the resident build loaded 2 out of 5 on the same night.
+- Settings now persist: the frame-rate pick and controller bindings save to the card.
+- Button labels use Switch letters throughout the overlay and the tutorial hints.
 
 ## Performance
 
 Measured on real hardware at certified stock handheld clocks (CPU 1020 MHz, GPU 384 MHz, memory 1331.2 MHz), verified by readback.
 The frame is CPU-bound.
 
-On the standard patrol route (DOWN, LEFT, UP, RIGHT from the Mystic Manor spawn, 12 legs, 12 windows of 600 frames), the current resident build (254f7a07) measures **31.7 to 31.9 ms per frame, about 31.5 fps**.
+On the standard patrol route (DOWN, LEFT, UP, RIGHT from the Mystic Manor spawn, 12 legs, 12 windows of 600 frames), the v0.1.0 release build measures **31.55 ms per frame**, the same as the resident build (254f7a07) measured in the same comparison (31.55 ms).
+The resident's earlier patrol runs measured 31.7 to 31.9 ms per frame, about 31.5 fps.
 Per-window means ranged from 26.93 to 33.81 ms.
-A denser scene, the f001 dock, measured 48.19 ms per frame on the same build.
+A denser scene, the f001 dock, measured 48.19 ms per frame on the resident build.
 
 60 fps needs 16.7 ms per frame.
 The current frame is about twice that, so **60 fps is the goal and is not reached**.
-The v0.0.2 release ships the plain updater build.
-The performance numbers above were measured on the resident build (254f7a07), which is not in this release.
+The v0.1.0 release ships the redesign PGO build.
+The performance numbers above were measured on the release build and the resident build (254f7a07) as noted.
 
 ## Installing
 
 You need a modded Switch running Atmosphère, and your own legally obtained copy of the game: GameCube USA, GIHE78, revision 1.
 
-1. Download `no100f-nx-v0.0.2.zip` from this repository's releases page.
+1. Download `no100f-nx-v0.1.0.zip` from this repository's releases page.
 2. Unzip it into `switch/no100f-nx/` on the SD card, merging with the folder that is already there.
    **Never replace the whole folder**: `UserData` inside it holds your saves, settings, and logs.
 3. Put your game files in `sdmc:/switch/no100f-nx/game/`: the extracted disc's `DATA` folder contents, with `files/` and `sys/` inside.
@@ -57,7 +59,7 @@ Copy that folder somewhere safe to back them up.
 ## Updating
 
 The release includes a built-in updater.
-Hold MINUS for about 2 seconds to open the F10 bar, go to the UPDATE page, and it shows the current version (`Current version 0.0.2`) with an Update button.
+Hold MINUS for about 2 seconds to open the F10 bar, go to the UPDATE page, and it shows the current version (`Current version 0.1.0`) with an Update button.
 When a newer release is published, it downloads and applies it, then restarts straight into the new version.
 
 To update by hand instead, replace only `no100f-nx.nro` in `switch/no100f-nx/` with the new release's file.
@@ -79,7 +81,7 @@ The main menu offers NEW GAME, LOAD GAME, OPTIONS, THEATRICAL TRAILER, and CREDI
 ## Settings
 
 Settings live in `Config.toml` in `sdmc:/switch/no100f-nx/UserData/`, and the F10 bar exposes the video page.
-The game runs at 30 fps.
+The Video page has a Frame rate row (30 or 60 fps, takes effect after a restart), and the setting now persists across restarts.
 The shipped render scale is 1.5x (720p), which is what the performance numbers above were measured at.
 
 ## Known issues
@@ -88,7 +90,8 @@ The shipped render scale is 1.5x (720p), which is what the performance numbers a
 - See Performance.
 - Not played start to finish on this build.
 - Later areas are little tested.
-- The PGO boot stall and the load-path stall are in progress; see Status.
+- One black game scene was seen once during testing (frames kept advancing, the overlay still rendered, cleared on a relaunch). Cause undiagnosed; it has not recurred.
+- One in-game tutorial hint text has not yet been observed in game; the label table behind it is verified on screen.
 
 ## Reporting a problem
 
@@ -142,7 +145,7 @@ None of them is in this repository and none should be added to it.
 ## Credits
 
 - **JosiahG**: creator of Scooby-Doo: Refrightened, the project this port derives from.
-- **Loneranger419, BitsofBitsofBits and Junkaholic55**: the helpers behind this port, credited in game as "Made by Loneranger419 with the help of BitsofBitsofBits and Junkaholic55".
+- **Loneranger419, BitsofBitsofBits and Junkaholic55**: the helpers behind this port, credited in game as "Made by Loneranger419 with the help of BitsofBits".
 - **ScoobyHD by dogerki**: the HD texture pack.
 - **FrightWorks**: the PC port this Switch port builds on.
 - **WiiCompiled**: the recompilation runtime and translator.
