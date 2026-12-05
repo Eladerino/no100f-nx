@@ -1091,7 +1091,7 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
     ImGui::TextDisabled("LB / L1 = left shoulder. RB / R1 = right shoulder.");
 #endif
 #if defined(__SWITCH__)
-    ImGui::TextDisabled("Select a binding to rebind it. X unbinds. No input for 10 seconds cancels.");
+    ImGui::TextDisabled("Select a binding to rebind it. X unbinds (A cannot be unbound). No input for 10 seconds cancels.");
 #else
     ImGui::TextDisabled("Click a binding, then press an input. No input for 10 seconds clears it.");
 #endif
@@ -1139,14 +1139,17 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
         ImGui::SetNextItemWidth(bindingWidth);
         const std::string primaryCaption = std::string(current.label) + "###primary";
         if (ImGui::Button(primaryCaption.c_str(), ImVec2(bindingWidth, 0.0f))) {
-            BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label);
+            if (!ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label);
         }
 #if defined(__SWITCH__)
         // X on a focused row unbinds that binding: the same apply +
         // persist as a rebind to "off", without opening the dialog.
         // X (GamepadFaceUp) is free on this page: the Horizon NewFrame
         // feeds it, and no overlay action uses it (verified tree-wide).
-        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+        // The A row is exempt: menu confirm is GC A, so unbinding it
+        // strands the player at the menu with no working confirm button.
+        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) &&
+            kControllerButtons[i].padButton != PAD_BUTTON_A) {
             PADSetButtonMapping(selectedGamePort, {PAD_NATIVE_BUTTON_DISABLED, kControllerButtons[i].padButton});
             writeBinding(i, PAD_NATIVE_BUTTON_DISABLED,
                          altIt != nullptr ? altIt->nativeButton : PAD_NATIVE_BUTTON_INVALID);
@@ -1175,11 +1178,14 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
                 ImGui::SetNextItemWidth(bindingWidth);
                 const std::string altCaption = std::string(altLabel) + "###alt";
                 if (ImGui::Button(altCaption.c_str(), ImVec2(bindingWidth, 0.0f))) {
-                    BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, true);
+                    if (!ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, true);
                 }
 #if defined(__SWITCH__)
                 // X on a focused row unbinds that (second) binding.
-                if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+                // The A row is exempt, as above: unbinding it would
+                // strand the player at the menu (menu confirm is GC A).
+                if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) &&
+                    kControllerButtons[i].padButton != PAD_BUTTON_A) {
                     PADSetAltButtonMapping(selectedGamePort, {PAD_NATIVE_BUTTON_DISABLED, kControllerButtons[i].padButton});
                     writeBinding(i, mappingIt->nativeButton, PAD_NATIVE_BUTTON_DISABLED);
                     PADSerializeMappings();
@@ -2023,7 +2029,7 @@ void DrawAboutPage() {
     SectionTitle("Buttons");
     const std::array<std::pair<const char*, const char*>, 4> keys = {{
         {"Hold -", "Settings (this board) / back to the game"},
-        {"B / A", "B opens a page, A goes back to the page list, then back to the game"},
+        {"A / B", "A opens a page, B goes back to the page list, then back to the game"},
         {"L / R", "Change the page here"},
         {"Capture", "Screenshot (the console's own)"},
     }};
@@ -2293,7 +2299,7 @@ void DrawTopBar() {
 #if defined(__SWITCH__)
         const size_t firstKey = 0;
         const std::array<std::pair<const char*, const char*>, 3> footerKeys = {{
-            {onTabs ? "B / A" : "A", onTabs ? "open / close" : "back to pages"},
+            {onTabs ? "A / B" : "B", onTabs ? "open / close" : "back to pages"},
             {"Hold -", "back to the game"}, {"L / R", "page"},
         }};
 #else

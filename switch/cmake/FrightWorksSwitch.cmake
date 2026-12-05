@@ -67,7 +67,7 @@ set(FW_SWITCH_IMGUI_DIR "" CACHE PATH
 # the baked version the updater compares against (FW_BAKED_VERSION). The value is
 # set at release-cut time; "0.0.1" is the existing literal, kept so the mechanism
 # is proven before any release is tagged.
-set(FW_SWITCH_VERSION "0.1.0" CACHE STRING "Switch: NACP version and baked updater version")
+set(FW_SWITCH_VERSION "0.1.1" CACHE STRING "Switch: NACP version and baked updater version")
 
 set(DEVKITPRO_ROOT "$ENV{DEVKITPRO}" CACHE PATH "devkitPro installation root")
 if(NOT DEVKITPRO_ROOT)
@@ -574,8 +574,9 @@ function(fw_switch_configure_products)
     target_link_options(WiiCompiled PRIVATE "LINKER:--wrap=_write_r")
     target_link_options(WiiCompiled PRIVATE "LINKER:-Map=${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.map")
     nx_generate_nacp("${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nacp"
-        NAME "Scooby-Doo! Night of 100 Frights" AUTHOR "FrightWorks contributors" VERSION "${FW_SWITCH_VERSION}")
+        NAME "Scooby-Doo! Night of 100 Frights - NX" AUTHOR "FrightWorks contributors" VERSION "${FW_SWITCH_VERSION}")
     nx_create_nro(WiiCompiled
         OUTPUT "${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nro"
-        NACP "${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nacp")
+        NACP "${CMAKE_BINARY_DIR}/${FW_SWITCH_NRO_NAME}.nacp"
+        ICON "${FW_SWITCH_DIR}/icon.jpg")
 endfunction()
