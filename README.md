@@ -12,7 +12,7 @@ The game's own code, from the USA GameCube disc, is translated ahead of time int
 
 ## Status
 
-Latest release **v0.1.0**, with the built-in updater.
+Latest release **v0.1.2**, with the built-in updater.
 It was boot-verified on hardware: it boots, loads a save, and spawns at Mystic Manor.
 
 - Boots and plays on real hardware: front end, title, menu, save load, and gameplay in Mystic Manor all work, and a full 12-leg patrol route runs end to end.
@@ -23,34 +23,37 @@ It was boot-verified on hardware: it boots, loads a save, and spawns at Mystic M
 - The redesigned retrace delivery is in this release: the PGO boot stall and the load-path stall are fixed by it. The redesign PGO line loaded 8 out of 8 times in flight testing, where the resident build loaded 2 out of 5 on the same night.
 - Settings now persist: the frame-rate pick and controller bindings save to the card.
 - Button labels use Switch letters throughout the overlay and the tutorial hints.
+- v0.1.1 fixes the v0.1.0 overlay label reversal and the X-unbind dialog, guards the confirm button against unbinding, and carries the release title "Scooby-Doo! Night of 100 Frights - NX" with the game's box art as the NRO icon.
+- v0.1.2 fixes the missing button_icons folder: fresh installs now get the complete button prompt art (keyboard keycaps plus the Nintendo, PlayStation, and Xbox families). In-game prompts render the icons; the overlay Controls binding rows show text labels.
 
 ## Performance
 
 Measured on real hardware at certified stock handheld clocks (CPU 1020 MHz, GPU 384 MHz, memory 1331.2 MHz), verified by readback.
 The frame is CPU-bound.
 
-On the standard patrol route (DOWN, LEFT, UP, RIGHT from the Mystic Manor spawn, 12 legs, 12 windows of 600 frames), the v0.1.0 release build measures **31.55 ms per frame**, the same as the resident build (254f7a07) measured in the same comparison (31.55 ms).
+On the standard patrol route (DOWN, LEFT, UP, RIGHT from the Mystic Manor spawn, 12 legs, 12 windows of 600 frames), the v0.1.0 release build measured **31.55 ms per frame**, the same as the resident build (254f7a07) measured in the same comparison (31.55 ms).
 The resident's earlier patrol runs measured 31.7 to 31.9 ms per frame, about 31.5 fps.
 Per-window means ranged from 26.93 to 33.81 ms.
 A denser scene, the f001 dock, measured 48.19 ms per frame on the resident build.
+The v0.1.2 release ships the same frame path; the 0.1.2 changes are the version string and the button_icons folder in the zip. No fresh performance run was made on the 0.1.2 build (48e4b644).
 
 60 fps needs 16.7 ms per frame.
 The current frame is about twice that, so **60 fps is the goal and is not reached**.
-The v0.1.0 release ships the redesign PGO build.
-The performance numbers above were measured on the release build and the resident build (254f7a07) as noted.
+The v0.1.2 release ships the redesign PGO build.
+The performance numbers above were measured on the v0.1.0 release build and the resident build (254f7a07) as noted.
 
 ## Installing
 
 You need a modded Switch running Atmosphère, and your own legally obtained copy of the game: GameCube USA, GIHE78, revision 1.
 
-1. Download `no100f-nx-v0.1.0.zip` from this repository's releases page.
+1. Download `no100f-nx-v0.1.2.zip` from this repository's releases page.
 2. Unzip it into `switch/no100f-nx/` on the SD card, merging with the folder that is already there.
    **Never replace the whole folder**: `UserData` inside it holds your saves, settings, and logs.
 3. Put your game files in `sdmc:/switch/no100f-nx/game/`: the extracted disc's `DATA` folder contents, with `files/` and `sys/` inside.
    The port does nothing without them.
 4. Launch with title takeover: hold R while starting any installed game, then pick no100f-nx in the homebrew menu.
 
-The zip holds `no100f-nx.nro`, `dsp_coef.bin`, `cacert.pem`, `initial_pipeline_cache.db`, a `wii_bootstrap/` folder, and a `licenses/` folder.
+The zip holds `no100f-nx.nro`, `dsp_coef.bin`, `cacert.pem`, `initial_pipeline_cache.db`, a `wii_bootstrap/` folder, a `button_icons/` folder, and a `licenses/` folder.
 It holds no saves, no settings, and no game data.
 
 Saves live in `sdmc:/switch/no100f-nx/UserData/` as GameCube memory-card saves.
@@ -59,7 +62,7 @@ Copy that folder somewhere safe to back them up.
 ## Updating
 
 The release includes a built-in updater.
-Hold MINUS for about 2 seconds to open the F10 bar, go to the UPDATE page, and it shows the current version (`Current version 0.1.0`) with an Update button.
+Hold MINUS for about 2 seconds to open the F10 bar, go to the UPDATE page, and it shows the current version (`Current version 0.1.2`) with an Update button.
 When a newer release is published, it downloads and applies it, then restarts straight into the new version.
 
 To update by hand instead, replace only `no100f-nx.nro` in `switch/no100f-nx/` with the new release's file.
@@ -92,6 +95,7 @@ The shipped render scale is 1.5x (720p), which is what the performance numbers a
 - Later areas are little tested.
 - One black game scene was seen once during testing (frames kept advancing, the overlay still rendered, cleared on a relaunch). Cause undiagnosed; it has not recurred.
 - One in-game tutorial hint text has not yet been observed in game; the label table behind it is verified on screen.
+- The overlay Controls binding rows show text labels, not button icon pictures; the in-game prompts do render the icons.
 
 ## Reporting a problem
 
