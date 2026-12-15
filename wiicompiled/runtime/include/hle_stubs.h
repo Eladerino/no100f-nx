@@ -25,6 +25,9 @@ uint64_t VI_HLE_DetNextRetraceTicks();
 // for the GXCopyDisp producer path and false for retrace-context presents.
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace);
 bool VI_HLE_IsAdvancingRetrace();
+// Retrace-due serve counters (hle/vi.cpp, N8RD §9.4): totals + per-target
+// trip counts, printed at the watchdog marks and at exit.
+extern "C" void RetraceDuePrintCounters();
 void VI_HLE_SetXfbReady(uint32_t xfbAddr); // Called by GXCopyDisp to signal EFB→XFB copy
 void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros);
 void Audio_HLE_Poll(CpuContext* ctx);

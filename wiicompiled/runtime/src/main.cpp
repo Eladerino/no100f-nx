@@ -87,6 +87,7 @@
 #include "overlay_theme.h"
 #include "runtime_product.h"
 #include "recomp_mod_loader.h"
+#include "log_privacy.h"
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include <dolphin/gx/GXAurora.h>
@@ -301,6 +302,9 @@ void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data
 
 void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd) {
     std::array<char, 4096> buffer{};
+    // console.log gets whole lines with the home folder rewritten (log_privacy.h); a line is held until its end
+    // arrives, or until the pipe is drained (a prompt without a newline, the last words before a crash).
+    std::string pending;
     for (;;) {
 #if defined(_WIN32)
         const int bytesRead = _read(readFd, buffer.data(), static_cast<unsigned int>(buffer.size()));
@@ -330,7 +334,19 @@ void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd)
             }
         }
 
-        WriteProcessTranscriptChunk(state, buffer.data(), static_cast<size_t>(bytesRead));
+        pending.append(buffer.data(), static_cast<size_t>(bytesRead));
+        const bool drained = static_cast<size_t>(bytesRead) < buffer.size();
+        const size_t end = drained ? pending.size() : pending.rfind('\n') + 1;  // npos + 1 == 0: no whole line yet
+        if (end != 0) {
+            std::string lines = pending.substr(0, end);
+            pending.erase(0, end);
+            LogPrivacy::Apply(lines, LogPrivacy::CurrentRules());
+            WriteProcessTranscriptChunk(state, lines.data(), lines.size());
+        }
+    }
+    if (!pending.empty()) {
+        LogPrivacy::Apply(pending, LogPrivacy::CurrentRules());
+        WriteProcessTranscriptChunk(state, pending.data(), pending.size());
     }
 }
 
@@ -486,14 +502,14 @@ void InitializeProcessTranscript(int argc, char** argv) {
                    << (setupVersion.empty() ? "version unknown" : setupVersion) << "\n";
         state.file << "[runtime] process transcript started\n";
         state.file << "[runtime] pid=" << pid << "\n";
-        state.file << "[runtime] argv=";
+        std::string args;
         for (int i = 0; i < argc; ++i) {
             if (i != 0) {
-                state.file << ' ';
+                args += ' ';
             }
-            state.file << argv[i];
+            args += argv[i];
         }
-        state.file << "\n";
+        state.file << "[runtime] argv=" << LogPrivacy::Sanitized(std::move(args)) << "\n";
         state.file.flush();
     }
 
@@ -552,9 +568,27 @@ void InitializeProcessTranscript(int argc, char** argv) {
     });
 }
 
-void ShutdownProcessTranscript() {
+// how: why the game is ending, for the transcript's last line. A log without that line ended some other way: killed,
+// out of memory, power lost, or a crash (those leave a crash_*.txt beside it).
+void ShutdownProcessTranscript(const char* how) {
     auto& state = GetProcessTranscriptState();
+    // Once: a window close and a game reset can race to end the run.
+    static std::atomic_flag s_ending = ATOMIC_FLAG_INIT;
     if (!state.enabled) {
+        // The transcript never enabled (Switch: InstallTranscriptPipe uses
+        // ::pipe(), which fails there, so restoreFailedSetup() set
+        // enabled=false and the body below never runs). The exit counters
+        // print was lost on every Switch run for that reason: the card's
+        // console.log holds only the 4 pre-pipe lines and no "ended" line.
+        // Print the counters directly to stderr (stderr.log) instead; the
+        // s_ending flag keeps a second shutdown call from printing twice.
+        // Statics are alive here (main() has not returned yet).
+        if (!s_ending.test_and_set()) {
+            RetraceDuePrintCounters();
+        }
+        return;
+    }
+    if (s_ending.test_and_set()) {
         return;
     }
 
@@ -605,12 +639,21 @@ void ShutdownProcessTranscript() {
 
     {
         std::lock_guard<std::mutex> lock(state.fileMutex);
-        state.file << "\n[runtime] process transcript ended\n";
+        state.file << "\n[runtime] process transcript ended: " << how << "\n";
         state.file.flush();
     }
+    RetraceDuePrintCounters();
     state.file.close();
     state.enabled = false;
 }
+
+} // namespace
+
+void EndProcessTranscriptForExit(const char* how) {
+    ShutdownProcessTranscript(how);
+}
+
+namespace {
 
 // The one host stack walker. Every caller - the CRT report hook, the fatal log
 // and the stderr crash dump - goes through this, so the log and the console see
@@ -745,7 +788,7 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     out << "[runtime] timestamp(seconds): " << nowSecs << std::endl;
     out << "[runtime] entry: " << (g_lastEntryLabel.empty() ? "<unknown>" : g_lastEntryLabel) << std::endl;
     if (!extraDetails.empty()) {
-        out << "[runtime] details: " << extraDetails << std::endl;
+        out << "[runtime] details: " << LogPrivacy::Sanitized(std::string(extraDetails)) << std::endl;
     }
     if (missingGuestTarget) {
         out << "[runtime] guest jump target: 0x" << std::hex << std::uppercase
@@ -1200,7 +1243,14 @@ void ReportUnhandledSignalFault(int sig, void* faultAddress) {
 }
 
 void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
-    void* faultAddress = info != nullptr ? info->si_addr : nullptr;
+    // si_addr means something only when the CPU raised the signal (si_code > 0); a signal another process or raise()
+    // sent (kill -SEGV, si_code <= 0) carries the sender's pid and uid there instead.
+    const bool sentByProcess = info != nullptr && info->si_code <= 0;
+    void* faultAddress = info != nullptr && !sentByProcess ? info->si_addr : nullptr;
+    if (sentByProcess) {
+        RT_LOGF(RT_TAG_RUNTIME, "Signal %d was sent by a process (pid %d), not raised by the CPU\n", sig,
+                static_cast<int>(info->si_pid));
+    }
     bool isWrite = false;
 #if defined(__x86_64__)
     // Standard glibc technique for a POSIX fastmem-style handler: bit 1 (0x2) of the hardware
@@ -1421,7 +1471,7 @@ int RuntimeMain(int argc, char** argv) {
         // The player's own extracted game (game_folder.h); on Windows it is asked for at first start.
         if (!GameFolder::EnsureConfigured()) {
             SetRuntimeExitCodeImpl(0);
-            ShutdownProcessTranscript();
+            ShutdownProcessTranscript("quit (no game folder chosen)");
             return 0;
         }
 #if defined(__ANDROID__)
@@ -1550,6 +1600,10 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.allowTextureReplacements = RuntimeConfigFile::TextureReplacements(true);
         auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
                                          RuntimeConfigFile::TextureDumps(false);
+        // The game's font sheets redrawn sharp as they load, HD textures on or off ([video] sharp_font).
+        auroraConfig.sharpFont = RuntimeConfigFile::SharpFont(true);
+        // The flat pause menu and map icons redrawn sharp where nothing replaces them ([video] sharp_icons).
+        auroraConfig.sharpIcons = RuntimeConfigFile::SharpIcons(true);
         aurora_set_cutout_mode(RuntimeConfigFile::CutoutMode());
         // No vsync knob: aurora always configures a non-blocking present mode.
         auroraConfig.desiredBackend = BACKEND_AUTO;
@@ -1700,7 +1754,7 @@ int RuntimeMain(int argc, char** argv) {
         aurora_shutdown();
         DiscordPresence::Shutdown();
         SetRuntimeExitCodeImpl(0);
-        ShutdownProcessTranscript();
+        ShutdownProcessTranscript("quit (the game loop returned)");
         return 0;
     } catch (const aurora::window_owner::CloseRequested&) {
         aurora::window_owner::begin_shutdown();
@@ -1712,7 +1766,7 @@ int RuntimeMain(int argc, char** argv) {
         aurora_shutdown();
         DiscordPresence::Shutdown();
         SetRuntimeExitCodeImpl(0);
-        ShutdownProcessTranscript();
+        ShutdownProcessTranscript("quit (window closed)");
         return 0;
     } catch (const Memory::AccessViolation& ex) {
         if (aurora::window_owner::enabled()) aurora::window_owner::begin_shutdown();
@@ -1731,7 +1785,7 @@ int RuntimeMain(int argc, char** argv) {
         if (aurora::window_owner::enabled()) AudioBackend::Instance().Shutdown();
         aurora_shutdown();
         DiscordPresence::Shutdown();
-        ShutdownProcessTranscript();
+        ShutdownProcessTranscript("stopped by a guest memory error (exit code 1)");
         return 1;
     } catch (const std::exception& ex) {
         if (aurora::window_owner::enabled()) aurora::window_owner::begin_shutdown();
@@ -1745,7 +1799,7 @@ int RuntimeMain(int argc, char** argv) {
         if (aurora::window_owner::enabled()) AudioBackend::Instance().Shutdown();
         aurora_shutdown();
         DiscordPresence::Shutdown();
-        ShutdownProcessTranscript();
+        ShutdownProcessTranscript("stopped by a runtime error (exit code 1)");
         return 1;
     }
 }

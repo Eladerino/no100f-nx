@@ -13,3 +13,10 @@ RUN apt-get update \
         llvm-19=1:19.1.7-3~deb12u1 \
         rsync \
     && rm -rf /var/lib/apt/lists/*
+# switch-curl with mbedTLS (TLS backend for the in-game updater): the stock
+# switch-curl 7.69.1-5 in the base image is built with no TLS backend, so the
+# updater's tls_gate fails every check. Install the locally rebuilt 7.69.1-6
+# package (built Nov 23-24 from the spm-nx PKGBUILD with the mbedTLS backend).
+COPY switch-curl-7.69.1-6-any.pkg.tar.zst /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst
+RUN /opt/devkitpro/pacman/bin/pacman -U --noconfirm /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst \
+    && rm /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst

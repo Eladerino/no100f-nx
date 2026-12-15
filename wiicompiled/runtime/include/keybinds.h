@@ -36,6 +36,8 @@ void BeginCapture(int action);
 int Capturing();
 // Polls the keyboard during a capture; true once it has ended (bound or cancelled).
 bool PollCapture();
+// Cancels a capture without binding anything (the pad's way out; Escape is the keyboard's).
+void CancelCapture();
 // Keys held from a capture are ignored until they are released.
 bool Suppressed();
 void ResetDefaults();

@@ -70,7 +70,7 @@ public sealed partial class CxxLinearCodeGenerator
         /// the clone has no ctx, so checks live only in the canonical CpuContext body.
         /// </summary>
         public static readonly Regex SafepointCheckLine = new(
-            @"(?m)^\s*if \(GuestSafepointRequested\(\)\) GuestSafepointServe\(ctx, 0x[0-9A-Fa-f]+u\);[ \t]*\r?\n?", Options);
+            @"(?m)^\s*if \(GuestRetraceDue\(\)\) GuestSafepointServe\(ctx, 0x[0-9A-Fa-f]+u\);[ \t]*\r?\n?", Options);
 
         public static readonly Regex BoundaryDirectCall = new(
             @"(?m)^(?<pad>\s*)InvokeDirectCpu<0x(?<address>[0-9A-Fa-f]{8})u>\(ctx\);\s*$", Options);

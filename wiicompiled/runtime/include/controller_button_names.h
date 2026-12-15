@@ -50,8 +50,16 @@ struct NativeButtonItem {
 
 inline constexpr auto kNativeButtons = std::to_array<NativeButtonItem>({
     {"disabled", "Unmapped", PAD_NATIVE_BUTTON_DISABLED},
+#if defined(__SWITCH__)
+    {"left_trigger", "Left trigger (ZL)", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, false)},
+#else
     {"left_trigger", "Left trigger (LT / L2)", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, false)},
+#endif
+#if defined(__SWITCH__)
+    {"right_trigger", "Right trigger (ZR)", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, false)},
+#else
     {"right_trigger", "Right trigger (RT / R2)", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, false)},
+#endif
     {"left_stick_left", "Left stick left", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_LEFTX, true)},
     {"left_stick_right", "Left stick right", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_LEFTX, false)},
     {"left_stick_up", "Left stick up", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_LEFTY, true)},
@@ -61,17 +69,49 @@ inline constexpr auto kNativeButtons = std::to_array<NativeButtonItem>({
     {"right_stick_up", "Right stick up", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_RIGHTY, true)},
     {"right_stick_down", "Right stick down", PADEncodeAxisButton(SDL_GAMEPAD_AXIS_RIGHTY, false)},
     {"unmapped", "Default", PAD_NATIVE_BUTTON_INVALID},
+#if defined(__SWITCH__)
+    {"south", "South (B)", SDL_GAMEPAD_BUTTON_SOUTH},
+#else
     {"south", "South (A / Cross)", SDL_GAMEPAD_BUTTON_SOUTH},
+#endif
+#if defined(__SWITCH__)
+    {"east", "East (A)", SDL_GAMEPAD_BUTTON_EAST},
+#else
     {"east", "East (B / Circle)", SDL_GAMEPAD_BUTTON_EAST},
+#endif
+#if defined(__SWITCH__)
+    {"west", "West (Y)", SDL_GAMEPAD_BUTTON_WEST},
+#else
     {"west", "West (X / Square)", SDL_GAMEPAD_BUTTON_WEST},
+#endif
+#if defined(__SWITCH__)
+    {"north", "North (X)", SDL_GAMEPAD_BUTTON_NORTH},
+#else
     {"north", "North (Y / Triangle)", SDL_GAMEPAD_BUTTON_NORTH},
+#endif
+#if defined(__SWITCH__)
+    {"back", "Back (Minus)", SDL_GAMEPAD_BUTTON_BACK},
+#else
     {"back", "Back / Select / Create", SDL_GAMEPAD_BUTTON_BACK},
+#endif
     {"guide", "Guide / Home / PS", SDL_GAMEPAD_BUTTON_GUIDE},
+#if defined(__SWITCH__)
+    {"start", "Start (Plus)", SDL_GAMEPAD_BUTTON_START},
+#else
     {"start", "Start / Options", SDL_GAMEPAD_BUTTON_START},
+#endif
     {"left_stick", "Left stick click (L3)", SDL_GAMEPAD_BUTTON_LEFT_STICK},
     {"right_stick", "Right stick click (R3)", SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+#if defined(__SWITCH__)
+    {"left_shoulder", "Left shoulder (L)", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+#else
     {"left_shoulder", "Left bumper (LB / L1)", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+#endif
+#if defined(__SWITCH__)
+    {"right_shoulder", "Right shoulder (R)", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+#else
     {"right_shoulder", "Right bumper (RB / R1)", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+#endif
     {"dpad_up", "D-pad Up", SDL_GAMEPAD_BUTTON_DPAD_UP},
     {"dpad_down", "D-pad Down", SDL_GAMEPAD_BUTTON_DPAD_DOWN},
     {"dpad_left", "D-pad Left", SDL_GAMEPAD_BUTTON_DPAD_LEFT},

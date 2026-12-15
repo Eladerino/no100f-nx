@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -55,6 +57,8 @@ struct RuntimeUserConfig {
     std::optional<bool> textureReplacements;
     std::optional<int> cutoutMode;  // [video] cutout_mode, see CutoutMode()
     std::optional<bool> textureDumps;
+    std::optional<bool> sharpFont;  // [video] sharp_font, see SharpFont()
+    std::optional<bool> sharpIcons;  // [video] sharp_icons, see SharpIcons()
     std::optional<bool> showFps;
     std::optional<bool> skipIntro;
     std::optional<bool> fps60;
@@ -403,7 +407,14 @@ inline void EnsureConfigFile() {
               "# unmatched texture to Cache/texture_dumps under the name a\n"
               "# replacement would need. Both are read once, at startup.\n"
               "texture_replacements = true\n"
-              "texture_dumps = false\n\n"
+              "texture_dumps = false\n"
+              "# Redraw the game's menu and caption lettering at a high resolution\n"
+              "# with clean edges, made from the game's own font as it loads.\n"
+              "# Works with texture_replacements on or off.\n"
+              "sharp_font = true\n"
+              "# Redraw the flat pause menu and map icons at a high resolution with\n"
+              "# clean outlines, where texture_replacements has no picture for them.\n"
+              "sharp_icons = true\n\n"
               "[game]\n"
               "# Holiday events in the hubs (fireworks, Halloween bats, ...): \"auto\" = by today's date,\n"
               "# \"off\" = never, \"confetti\" = fireworks with the colours mixed through each burst,\n"
@@ -629,6 +640,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
             if (*value == kModes[i]) config.cutoutMode = i;
     }
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
+    config.sharpFont = FindConfigValue<bool>(document, "video", "sharp_font");
+    config.sharpIcons = FindConfigValue<bool>(document, "video", "sharp_icons");
 
     auto readVolume = [&](std::string_view key) -> std::optional<float> {
         auto value = FindConfigFloat(document, "audio", key);
@@ -727,6 +740,11 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         }
         lines.push_back(std::move(line));
     }
+    // The file must not be open when it is deleted: Horizon does
+    // not unlink a file the process has open (the delete reports
+    // success but the entry persists, and the rename then fails
+    // with EIO — 17/17 attempts, Dec 5 re-fly).
+    input.close();
 
     const std::string normalizedSection = Trim(section);
     const std::string normalizedKey = Trim(key);
@@ -782,6 +800,67 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
+#if defined(__SWITCH__)
+    // Switch: opening the existing Config.toml for truncation fails on the
+    // console ([runtime-config] Unable to write, 2/2 flight attempts, both
+    // directions), while the same directory is writable (the SQLite journals
+    // land there) and the file reads fine. Write the new content to a temp
+    // file beside it, remove the existing config, then rename the temp into
+    // place: Horizon rename cannot overwrite an existing destination (the
+    // rename over the config fails with EIO, flight Dec 5). The temp holds
+    // the complete new content first, so a failure leaves the old config or
+    // no config, never a half-written one. The errno is logged so a failure
+    // names its cause instead of only the path.
+    const std::filesystem::path tempPath = path.parent_path() / (path.filename().string() + ".tmp");
+    {
+        std::ofstream output(tempPath, std::ios::trunc);
+        if (!output) {
+            const int writeErrno = errno;
+            std::cerr << "[runtime-config] Unable to write " << PathToUtf8(tempPath) << " (errno " << writeErrno
+                      << ": " << std::strerror(writeErrno) << ")" << std::endl;
+            return false;
+        }
+        for (const auto& outputLine : lines) {
+            output << outputLine << '\n';
+        }
+        output.flush();
+        if (!output) {
+            const int writeErrno = errno;
+            std::cerr << "[runtime-config] Unable to write " << PathToUtf8(tempPath) << " (errno " << writeErrno
+                      << ": " << std::strerror(writeErrno) << ")" << std::endl;
+            std::filesystem::remove(tempPath, ec);
+            return false;
+        }
+    }
+    // Horizon FS rename does not overwrite an existing destination: remove
+    // it first (a missing destination is fine). The temp file already holds
+    // the complete new content.
+    std::error_code removeEc;
+    std::filesystem::remove(path, removeEc);
+    if (removeEc && removeEc != std::errc::no_such_file_or_directory) {
+        std::cerr << "[runtime-config] Unable to remove " << PathToUtf8(path)
+                  << " (" << removeEc.message() << ")" << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    std::error_code existsEc;
+    if (std::filesystem::exists(path, existsEc)) {
+        std::cerr << "[runtime-config] Unable to remove "
+                  << PathToUtf8(path) << " (still present after remove)"
+                  << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    ec.clear();
+    std::filesystem::rename(tempPath, path, ec);
+    if (ec) {
+        std::cerr << "[runtime-config] Unable to rename " << PathToUtf8(tempPath) << " to " << PathToUtf8(path)
+                  << " (" << ec.message() << ")" << std::endl;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    return true;
+#else
     std::ofstream output(path, std::ios::trunc);
     if (!output) {
         std::cerr << "[runtime-config] Unable to write " << PathToUtf8(path) << std::endl;
@@ -791,6 +870,7 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         output << outputLine << '\n';
     }
     return static_cast<bool>(output);
+#endif
 }
 
 inline std::string FormatString(std::string_view value) {
@@ -1295,6 +1375,11 @@ inline bool Fps60(bool fallback = false) {
     return Get().fps60.value_or(fallback);
 }
 
+inline bool SetFps60(bool value) {
+    Mutable().fps60 = value;
+    return WriteSetting("video", "fps60", value ? "true" : "false");
+}
+
 inline bool SkipIntro(bool fallback = false) {
     return Get().skipIntro.value_or(fallback);
 }
@@ -1356,6 +1441,18 @@ inline int CutoutMode(int fallback = 3) {
 // gates it on TextureReplacements() as well.
 inline bool TextureDumps(bool fallback = false) {
     return Get().textureDumps.value_or(fallback);
+}
+
+// [video] sharp_font: aurora redraws the game's font sheets at a high resolution as they load
+// (aurora-main/lib/gfx/sharp_font.cpp), ahead of the built-in HD pack. Read once, at startup.
+inline bool SharpFont(bool fallback = true) {
+    return Get().sharpFont.value_or(fallback);
+}
+
+// [video] sharp_icons: aurora redraws the flat pause menu and map icons at a high resolution as they load
+// (aurora-main/lib/gfx/sharp_font.cpp), only where no replacement file exists. Read once, at startup.
+inline bool SharpIcons(bool fallback = true) {
+    return Get().sharpIcons.value_or(fallback);
 }
 
 inline std::string GraphicsApi(std::string fallback = "auto") {
@@ -1600,6 +1697,12 @@ inline void LogLoadedConfig() {
             }
             if (config.textureDumps) {
                 std::cout << " texture_dumps=" << (*config.textureDumps ? "true" : "false");
+            }
+            if (config.sharpFont) {
+                std::cout << " sharp_font=" << (*config.sharpFont ? "true" : "false");
+            }
+            if (config.sharpIcons) {
+                std::cout << " sharp_icons=" << (*config.sharpIcons ? "true" : "false");
             }
             if (config.audioVolume) {
                 std::cout << " audio_volume=" << *config.audioVolume;

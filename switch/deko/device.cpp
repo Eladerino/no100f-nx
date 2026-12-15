@@ -69,7 +69,6 @@ void diag_init() {
         if (std::strstr(line, "fix2")) g_diag.fix2 = !off;
         if (std::strstr(line, "heapwatch")) g_diag.heapWatch = !off;
         if (std::strstr(line, "dispwatch")) g_diag.dispWatch = !off;
-        if (std::strstr(line, "safepoint")) g_diag.safePoint = !off;
         if (std::strstr(line, "spinwatch")) g_diag.spinWatch = !off;
     if (std::strstr(line, "phasetime")) g_diag.phaseTime = !off;
         if (const char* ss = std::strstr(line, "stallsvc=")) g_diag.stallSvc = std::strncmp(ss + 9, "count", 5) == 0 ? 1 : (std::strncmp(ss + 9, "burst", 5) == 0 ? 2 : (std::strncmp(ss + 9, "probe", 5) == 0 ? 3 : 0));
@@ -124,8 +123,6 @@ void diag_init() {
     if (g_diag.heapWatch) setenv("SCOOBY_HEAPWATCH", "1", 1);
     // Same handshake for the display-state watch (runtime hle/vi.cpp), read once by the watchdog thread.
     if (g_diag.dispWatch) setenv("SCOOBY_DISPWATCH", "1", 1);
-    // Same handshake for the executor safepoint (runtime hle/vi.cpp), read once by the stall-service thread.
-    if (g_diag.safePoint) setenv("SCOOBY_SAFEPOINT", "1", 1);
     // Same handshake for the spinner PC watch (runtime hle/vi.cpp), read once by the stall-service thread.
     if (g_diag.spinWatch) setenv("SCOOBY_SPINWATCH", "1", 1);
     // Same handshake for the per-phase frame telemetry (runtime hle/vi.cpp + gx_fifo + os_scheduler + audio), read once by each site.
@@ -136,13 +133,13 @@ void diag_init() {
     // with the self-check) and the per-word diagnostic ring, both read once at the first pipe write.
     if (g_diag.fifoFast) setenv("NO100F_FIFO_FAST", g_diag.fifoFast == 2 ? "2" : "1", 1);
     if (g_diag.pipeRing) setenv("NO100F_PIPE_RING", "1", 1);
-    dklog("diag: depth_off=%d cull_off=%d magenta=%d picdump=%d efbclear=%d bufdump=%d texdump=%d shaderdump=%d nomerge=%d uvlog=%d mtxlog=%d perftimer=%d arrayup=%d cachedstaging=%d storagecache=%d fifofast=%d pipering=%d usedrange=%d watchdogat=%d traceio=%d tracecnt=%d stallsvc=%s tracewake=%d parkwatch=%d seamfix=%d padwatch=%d fix2=%d heapwatch=%d dispwatch=%d safepoint=%d spinwatch=%d phasetime=%d dlcensus=%d cpthread=%d cpplace=%d",
+    dklog("diag: depth_off=%d cull_off=%d magenta=%d picdump=%d efbclear=%d bufdump=%d texdump=%d shaderdump=%d nomerge=%d uvlog=%d mtxlog=%d perftimer=%d arrayup=%d cachedstaging=%d storagecache=%d fifofast=%d pipering=%d usedrange=%d watchdogat=%d traceio=%d tracecnt=%d stallsvc=%s tracewake=%d parkwatch=%d seamfix=%d padwatch=%d fix2=%d heapwatch=%d dispwatch=%d spinwatch=%d phasetime=%d dlcensus=%d cpthread=%d cpplace=%d",
           g_diag.depthOff ? 1 : 0, g_diag.cullOff ? 1 : 0, g_diag.magenta ? 1 : 0, g_diag.picDump ? 1 : 0,
           g_diag.efbClear ? 1 : 0, g_diag.bufDump ? 1 : 0, g_diag.texDump ? 1 : 0, g_diag.shaderDump ? 1 : 0,
           g_diag.noMerge ? 1 : 0, g_diag.uvLog ? 1 : 0, g_diag.mtxLog ? 1 : 0, g_diag.perfTimer ? 1 : 0,
           g_diag.arrayUp ? 1 : 0, g_diag.cachedStaging ? 1 : 0, g_diag.storageCache ? 1 : 0, g_diag.fifoFast,
           g_diag.pipeRing ? 1 : 0, g_diag.usedRange ? 1 : 0, g_diag.watchdogAt, g_diag.traceIo ? 1 : 0,
-          g_diag.traceCnt ? 1 : 0, g_diag.stallSvc == 1 ? "count" : (g_diag.stallSvc == 2 ? "burst" : (g_diag.stallSvc == 3 ? "probe" : "off")), g_diag.traceWake ? 1 : 0, g_diag.parkWatch ? 1 : 0, g_diag.seamFix ? 1 : 0, g_diag.padWatch ? 1 : 0, g_diag.fix2 ? 1 : 0, g_diag.heapWatch ? 1 : 0, g_diag.dispWatch ? 1 : 0, g_diag.safePoint ? 1 : 0, g_diag.spinWatch ? 1 : 0, g_diag.phaseTime ? 1 : 0, g_diag.dlCensus ? 1 : 0, g_diag.cpThread ? 1 : 0, g_diag.cpPlace);
+          g_diag.traceCnt ? 1 : 0, g_diag.stallSvc == 1 ? "count" : (g_diag.stallSvc == 2 ? "burst" : (g_diag.stallSvc == 3 ? "probe" : "off")), g_diag.traceWake ? 1 : 0, g_diag.parkWatch ? 1 : 0, g_diag.seamFix ? 1 : 0, g_diag.padWatch ? 1 : 0, g_diag.fix2 ? 1 : 0, g_diag.heapWatch ? 1 : 0, g_diag.dispWatch ? 1 : 0, g_diag.spinWatch ? 1 : 0, g_diag.phaseTime ? 1 : 0, g_diag.dlCensus ? 1 : 0, g_diag.cpThread ? 1 : 0, g_diag.cpPlace);
     // No env var for the decode thread: Aurora reads the request at each frame's end (see
     // fifo::apply_decode_thread_request), so the toggle takes effect at the next frame end,
     // and a frame never mixes the two modes. DEFAULT OFF: the A/B flight decides whether it

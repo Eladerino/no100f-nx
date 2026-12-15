@@ -225,7 +225,7 @@ The dev menu (see Facts) is the way to script a run.
 - **Command file:** `devmenu.txt` in the game's working folder (`Play/` for a normal run).
   It is read every 30 frames, then deleted, and results go to `devmenu.log`.
   It waits until the game is in play, except `skip` and `scene`.
-  Useful commands: `scene ID`, `cam X Y Z YAW PITCH`, `camspin DEG`, `cammove DX DY DZ`, `freecam on|off`, `where`, `perf`, `mvview MODE [SCALE]`, `stageview MODE`, `ao PERCENT`, `ink LEVEL`, `bloom PERCENT`, `bloomview MODE`, `lighttex add|del KEY`, `save NAME`, `cutscene`, `skip`.
+  Useful commands: `scene ID`, `cam X Y Z YAW PITCH`, `camspin DEG`, `cammove DX DY DZ`, `freecam on|off`, `where`, `perf`, `mvview MODE [SCALE]`, `stageview MODE`, `ao PERCENT`, `ink LEVEL`, `bloom PERCENT`, `bloomview MODE`, `lighttex add|del KEY`, `texreload` (read the texture packs again), `find NAME|off` (draw a texture magenta), `textures` (pack textures drawn in this level), `save NAME`, `cutscene`, `skip`.
   The full list is at the top of `PollCommandFile` in `wiicompiled/runtime/src/no100f_devmenu.cpp` and in the `game-logic-debug` skill.
 - **Presses:** `devmenu_press.txt`, read every 30 frames even outside play.
   Each line is `BUTTON[+BUTTON] [FRAMES] [cutscene]`, with buttons `a b x y z start up down left right` and 10 frames by default.
@@ -320,6 +320,10 @@ To build old source there, set only the paths that differ with `git restore --so
   Motion blur on CPU-animated meshes gives in-between images their share of vertex motion, with vertex history from the nearest copy.
 - Cut-outs: `[video] cutout_mode`, default two passes.
   Fringes are deferred and flushed before non-depth-writing and z-ALWAYS draws (#46).
+- Sharp font: `[video] sharp_font`, default on (`gfx/sharp_font.cpp`). The game builds its font sheets in memory from `font.HIP` (256x256, 4-bit palette); each one is redrawn 6x as it loads (Lanczos-enlarged alpha cut at one half, one-pixel soft edge, mips), so no image is shipped.
+  Sheets are matched by size, format and the hash of the palette range they use, taken from the palette passed to `find_replacement` (works with texture replacement off). It wins over the built-in HD pack and the extra folder (the pack's font is an AI upscale with lumpy edges); the player's own folder and mods still win over it.
+- Sharp icons: `[video] sharp_icons`, default on (same file). The flat pause menu and map icons of `mnu4.HIP` (room markers, X markers, the big tag, key, warp swirl, portrait frame, token; a fixed list of texture hashes) are redrawn 6x as they load: k-means colour regions, each texel the best mix of two neighbouring regions, every region's membership Lanczos-enlarged and cut like the font, shading inside a region from its own texels.
+  Only where no replacement file exists (HD textures off, or a texture the pack lacks): the HD pack keeps its icons (maintainer, 2026-11-24). Left out: `SD_tag_3` (CMPR block noise gives notched outlines) and the lit skull key (shaded art goes blotchy). Painted menu art (title logo and backdrop, map backgrounds, loading screen) was tried offline the same way and with a deblock-and-sharpen pass; both lost clearly to the HD pack, so it is left to the pack.
 - The scene stage (`gfx/scene_stage.cpp`) is where effects on the solid scene go (ambient occlusion, lighting), before the see-through world draws and the HUD; effects on the final picture go at present, like motion blur.
   The game never marks that point: in a frame it draws the solid world (in several groups around its mist and glow copies of a 710x512 corner), then one see-through tail (the world's second, blended pass, particles, glow), then the HUD.
   So the stage is the two-pass cut-out modes' tail: the pass splits when the tail is flushed (or at the next copy or the frame's end), after the fringes; with more than one flush, the last one.
@@ -371,7 +375,8 @@ To build old source there, set only the paths that differ with `git restore --so
 - Volume sliders work through a native override of MIXAdjustFader (#86, `music_attenuation.cpp`).
   Known limits: resident dialog counts as SFX, Bink audio is master only.
 - Volume categories, the AX address fix and the stuck-music cause are in the `audio-debug` skill.
-- Stream voices' DVD read callback is a native override that also fixes the game's end-of-track check (`hle/no100f_stream_read.h`, issue 14).
+- Stream voices' DVD read callback is wrapped to fix the game's end-of-track check: the wrapper clears the stale value on a stream's first chunk, then the game's callback runs (`hle/no100f_stream_read.h`, issue 14).
+- 3D sounds panned to the wrong side in the game itself: the listener's right vector is the camera's, which points to the screen's left (RenderWare's convention). The listener setter `fn_8003CE50` is wrapped to negate it after the game's code runs; only the pan reads it (`hle/no100f_sound_pan.cpp`).
 - Timing-sensitive bugs: dev menu `scene` warps skip what a player does before the warp, so a clean run from them doesn't clear a bug reported from normal play. Reproduce it with the reporter's route, using timed presses rather than mashing: menus drop presses that arrive too early.
 
 **Gameplay**

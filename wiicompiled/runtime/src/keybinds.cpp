@@ -151,6 +151,14 @@ int Capturing() {
     return g_capturing;
 }
 
+// Cancels a capture without binding (the pad's way out of "Press a key..."; mirrors
+// Escape, which also ends the capture unsaved). Only called on Switch (F2).
+void CancelCapture() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_capturing = -1;
+    g_suppress = true;
+}
+
 bool PollCapture() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_capturing < 0) {

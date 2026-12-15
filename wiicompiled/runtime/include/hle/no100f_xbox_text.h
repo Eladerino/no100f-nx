@@ -15,18 +15,30 @@
 namespace No100fXboxText {
 
 // The buttons the hints name: Black (sneak) and White (soap bubble), as Xbox button names ("RB", "Y", "D-pad Up").
+// On Switch the same table uses the Switch printed letters ("R", "B", "D-pad Up").
 // Empty = that action has no button: its hints keep the GameCube text.
 struct Names {
+#if defined(__SWITCH__)
+    std::string black = "R", white = "L";
+#else
     std::string black = "RB", white = "LB";
+#endif
 };
 
-// The Xbox name of a pad button (a controller_button_names.h config name), for the hints; "" when it has none.
+// The layout name of a pad button (a controller_button_names.h config name), for the hints: Xbox names
+// on PC, the Switch printed letters on Switch; "" when it has none.
 inline std::string ButtonName(std::string_view configName) {
     configName = configName.substr(0, configName.find('@'));
     static constexpr std::pair<std::string_view, std::string_view> kNames[] = {
+#if defined(__SWITCH__)
+        {"south", "B"}, {"east", "A"}, {"west", "Y"}, {"north", "X"},
+        {"left_shoulder", "L"}, {"right_shoulder", "R"}, {"left_trigger", "ZL"}, {"right_trigger", "ZR"},
+        {"back", "Minus"}, {"start", "Plus"}, {"guide", "Home"},
+#else
         {"south", "A"}, {"east", "B"}, {"west", "X"}, {"north", "Y"},
         {"left_shoulder", "LB"}, {"right_shoulder", "RB"}, {"left_trigger", "LT"}, {"right_trigger", "RT"},
         {"back", "Back"}, {"start", "Start"}, {"guide", "Guide"},
+#endif
         {"left_stick", "Left Stick"}, {"right_stick", "Right Stick"},
         {"dpad_up", "D-pad Up"}, {"dpad_down", "D-pad Down"}, {"dpad_left", "D-pad Left"}, {"dpad_right", "D-pad Right"},
         {"left_paddle1", "P3"}, {"left_paddle2", "P4"}, {"right_paddle1", "P1"}, {"right_paddle2", "P2"},
@@ -42,9 +54,19 @@ struct Replacement {
     std::string from, to;
 };
 
-// In this order: "Z + R" before plain "R". Sneak = Black, soap bubble = White, run = right trigger.
+// Sneak = Black, soap bubble = White, run = right trigger. In this order:
+// the run replacement first, then Black/White. On Switch the sneak name is
+// "R", so a Black replacement produces "the R Button"; if the run
+// replacement ran after it, the sneak hint would be rewritten as the run
+// button. On PC the order is unobservable (Black/White names never produce
+// "the R Button").
 inline std::vector<Replacement> Replacements(const Names& names) {
     std::vector<Replacement> out;
+#if defined(__SWITCH__)
+    out.push_back({"the R Button", "the ZR Button"});  // h002 run
+#else
+    out.push_back({"the R Button", "the RT Button"});  // h002 run
+#endif
     if (!names.black.empty()) {
         out.push_back({"the Z + R Button", "the " + names.black + " Button"});                     // i003 slippers
         out.push_back({"the Z Button and R Button at the same time", "the " + names.black + " Button"});  // r004, e002
@@ -52,7 +74,6 @@ inline std::vector<Replacement> Replacements(const Names& names) {
     if (!names.white.empty()) {
         out.push_back({"the Z Button and L Button at the same time", "the " + names.white + " Button"});  // b004 bubble
     }
-    out.push_back({"the R Button", "the RT Button"});                                              // h002 run
     return out;
 }
 

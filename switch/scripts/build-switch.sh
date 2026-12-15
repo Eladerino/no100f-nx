@@ -76,7 +76,11 @@ if [[ $audit == 0 ]]; then
     # lines; inside the container the tree is at /work.
     if command -v wslpath >/dev/null; then
         win=$(wslpath -m "$src")
-        grep -rlF "$win" "$work/wiicompiled/generated" --include='*.cmake' --include='*.S' --include='*.cpp' --include='*.h' |
+        # No-match is fine (exit 0): a restored generated tree may already
+        # carry /work paths (rewritten by an earlier build), so grep finds
+        # nothing and pipefail + set -e would otherwise abort the build
+        # silently here (012 build attempt 1, BUILD_EXIT=1, 9 s).
+        (grep -rlF "$win" "$work/wiicompiled/generated" --include='*.cmake' --include='*.S' --include='*.cpp' --include='*.h' || true) |
             xargs -r sed -i "s|$win|/work/wiicompiled|g"
         # A path written with backslashes would slip past the rewrite above; say so instead of
         # letting the build fail later on a missing file.

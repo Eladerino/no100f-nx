@@ -601,12 +601,19 @@ namespace {
 
 // Dev menu (F8): name the texture by its replacement key for the texture log (the shared magenta highlight
 // texture is renamed for whichever key Find highlights).
-static void note_debug_key(const gfx::TextureHandle& handle, const GXTexObj_& obj) noexcept {
-  if (!handle || (!handle->debugKey.empty() && !gfx::texture_replacement::is_highlight_handle(handle))) {
+// Also notes the texture for the dev menu's drawn list while it is on (every resolve: the caches are dropped when the
+// list is reset, so everything on screen comes through here again).
+static void note_debug_key(const gfx::TextureHandle& handle, const GXTexObj_& obj,
+                           const GXTlutObj_* tlut = nullptr) noexcept {
+  if (!handle) {
     return;
   }
-  const auto name = gfx::texture_replacement::build_texture_replacement_name(obj);
-  handle->debugKey = name.substr(0, name.rfind('.'));
+  const bool keep = !handle->debugKey.empty() && !gfx::texture_replacement::is_highlight_handle(handle);
+  if (keep && !gfx::texture_replacement::tracking_drawn()) {
+    return;
+  }
+  auto name = gfx::texture_replacement::note_drawn_texture(obj, tlut, handle);
+  if (!keep) handle->debugKey = std::move(name);
 }
 
 gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
@@ -718,7 +725,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
   }
 
   gfx::TextureHandle handle;
-  if (const auto replacement = gfx::texture_replacement::find_replacement(obj); replacement.has_value()) {
+  if (const auto replacement = gfx::texture_replacement::find_replacement(obj, &tlut); replacement.has_value()) {
     handle = *replacement;
   } else {
     const u32 dataSize = GXGetTexBufferSize(static_cast<u16>(obj.width()), static_cast<u16>(obj.height()),
@@ -735,7 +742,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
                                    {converted.data.data(), converted.data.size()}, false, "GX Static Palette Texture");
     handle->hasArbitraryMips = converted.hasArbitraryMips;
   }
-  note_debug_key(handle, obj);
+  note_debug_key(handle, obj, &tlut);
   if (!obj.no_cache() && !tlut.no_cache()) {
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
     if (canUseSourceCache) {
@@ -1514,6 +1521,9 @@ void resolve_sampled_textures(const ShaderInfo& info) noexcept {
     drop_static_texture_caches();
     s_drawStatesLogged.clear();
   }
+  if (gfx::texture_replacement::take_reload()) drop_static_texture_caches();
+  // Sharp font/icons: the logo-phase deferral lifted; re-resolve the deferred sheets sharp.
+  if (gfx::texture_replacement::take_sharp_armed_change()) drop_static_texture_caches();
 
   for (u32 i = 0; i < MaxTextures; ++i) {
     if (!info.sampledTextures.test(i)) {
