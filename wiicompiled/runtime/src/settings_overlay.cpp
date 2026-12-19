@@ -869,9 +869,7 @@ void DrawRumbleSettings() {
             PADControlAllMotors(stopAll.data());
         }
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Applies to every port.");
-    }
+    OverlayTheme::ItemHelp("Applies to every port.");
 }
 
 // The Xbox's Black / White buttons ([controller] xbox_black / xbox_white): any pad button, trigger or stick direction.
@@ -1051,13 +1049,27 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
         PADSerializeMappings();
         mappings = PADGetButtonMappings(port, &mappingCount);
     };
+#if defined(__SWITCH__)
+    // On a Switch pad the Classic Controller Pro layout is the printed letters (A on A) and the PlayStation one the
+    // GameCube positions with L / R on the shoulders, so here they are named for what they do.
+    constexpr const char* kLettersPreset = "Switch letters";
+    constexpr const char* kShouldersPreset = "Shoulders as L / R";
+    // What each preset does, on the Scope while its button is focused.
+    const auto presetHelp = [](const char* name, const char* text) { OverlayTheme::ItemHelp(text, name); };
+#else
+    constexpr const char* kLettersPreset = "Classic Controller Pro";
+    constexpr const char* kShouldersPreset = "PlayStation";
+    const auto presetHelp = [](const char*, const char*) {};
+#endif
     if (ImGui::Button("GameCube")) {
         restoreDefaults(false);
     }
+    presetHelp("GameCube", "The default: the GameCube pad's buttons by position, Z on R, L and R on the triggers.");
     ImGui::SameLine();
     if (ImGui::Button("Original Xbox")) {
         restoreDefaults(true);
     }
+    presetHelp("Original Xbox", "The default mapping, with Original Xbox controls turned on.");
     const auto applyPreset = [&](const std::array<const char*, PAD_BUTTON_COUNT>& preset) {
         const uint32_t port = static_cast<uint32_t>(g_controllerPort);
         for (size_t i = 0; i < kControllerButtons.size(); ++i) {
@@ -1074,13 +1086,15 @@ void DrawGamepadSettings(uint32_t selectedGamePort) {
     };
 
     ImGui::SameLine();
-    if (ImGui::Button("Classic Controller Pro")) {
+    if (ImGui::Button(kLettersPreset)) {
         applyPreset(kClassicProPreset);
     }
+    presetHelp(kLettersPreset, "A, B, X and Y as printed on the pad. L and R on the shoulders, Z on Minus.");
     ImGui::SameLine();
-    if (ImGui::Button("PlayStation")) {
+    if (ImGui::Button(kShouldersPreset)) {
         applyPreset(kPlayStationPreset);
     }
+    presetHelp(kShouldersPreset, "The GameCube positions, with L and R on the shoulders and Z on Minus.");
 
     OverlayTheme::SectionTitle("Button mapping");
 #if defined(__SWITCH__)
@@ -1209,32 +1223,27 @@ void DrawAudioSettings() {
     const float labelWidth = Px(210);
     const float controlWidth = std::max(Px(200), std::min(Px(320), ImGui::GetContentRegionAvail().x - labelWidth));
     SectionTitle("Volume");
-    RowLabel("Master", labelWidth, controlWidth);
-    if (ImGui::SliderInt("##master", &g_audioVolumePercent, 0, 100, "%d%%")) {
+    if (Fader("Master##master", &g_audioVolumePercent, 100, "%d%%", labelWidth, controlWidth)) {
         const float volume = static_cast<float>(g_audioVolumePercent) / 100.0f;
         AudioBackend::Instance().SetMasterVolume(volume);
         RuntimeConfigFile::SetAudioVolume(volume);
     }
-    RowLabel("Music", labelWidth, controlWidth);
-    if (ImGui::SliderInt("##music", &g_musicVolumePercent, 0, 100, "%d%%")) {
+    if (Fader("Music##music", &g_musicVolumePercent, 100, "%d%%", labelWidth, controlWidth)) {
         const float volume = static_cast<float>(g_musicVolumePercent) / 100.0f;
         MusicAttenuation::SetMusicVolume(volume);
         RuntimeConfigFile::SetMusicVolume(volume);
     }
-    RowLabel("Sound effects", labelWidth, controlWidth);
-    if (ImGui::SliderInt("##sfx", &g_soundEffectsVolumePercent, 0, 100, "%d%%")) {
+    if (Fader("Sound effects##sfx", &g_soundEffectsVolumePercent, 100, "%d%%", labelWidth, controlWidth)) {
         const float volume = static_cast<float>(g_soundEffectsVolumePercent) / 100.0f;
         MusicAttenuation::SetSoundEffectsVolume(volume);
         RuntimeConfigFile::SetSoundEffectsVolume(volume);
     }
-    RowLabel("Menus", labelWidth, controlWidth);
-    if (ImGui::SliderInt("##ui", &g_uiVolumePercent, 0, 100, "%d%%")) {
+    if (Fader("Menus##ui", &g_uiVolumePercent, 100, "%d%%", labelWidth, controlWidth)) {
         const float volume = static_cast<float>(g_uiVolumePercent) / 100.0f;
         MusicAttenuation::SetUiVolume(volume);
         RuntimeConfigFile::SetUiVolume(volume);
     }
-    RowLabel("Voices", labelWidth, controlWidth);
-    if (ImGui::SliderInt("##voices", &g_voicesVolumePercent, 0, 100, "%d%%")) {
+    if (Fader("Voices##voices", &g_voicesVolumePercent, 100, "%d%%", labelWidth, controlWidth)) {
         const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
         MusicAttenuation::SetVoicesVolume(volume);
         RuntimeConfigFile::SetVoicesVolume(volume);
@@ -1282,11 +1291,8 @@ void DrawAudioSettings() {
         AxDspHle::SetMixWorkerEnabled(g_audioMixWorker);
         RuntimeConfigFile::SetAudioMixWorker(g_audioMixWorker);
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
-            "suspect an audio problem; the mix then runs inline as it used to.");
-    }
+    OverlayTheme::ItemHelp("Runs the AX/DSP voice mix off the game thread. Turn this off if you "
+                           "suspect an audio problem; the mix then runs inline as it used to.");
 }
 
 #if defined(_WIN32)
@@ -1407,6 +1413,19 @@ void DrawHdrCalibration() {
 }
 #endif
 
+// A level table (motion blur, ambient occlusion, bloom) as Choice labels, and the index of `percent` in it (-1 for a
+// strength set by hand in Config.toml that is none of the levels).
+template <size_t N>
+std::pair<std::array<const char*, N>, int> LevelChoice(const RuntimeConfigFile::MotionBlurLevel (&levels)[N], int percent) {
+    std::array<const char*, N> labels{};
+    int index = -1;
+    for (size_t i = 0; i < N; ++i) {
+        labels[i] = levels[i].name;
+        if (levels[i].percent == percent) index = static_cast<int>(i);
+    }
+    return {labels, index};
+}
+
 void DrawVideoSettings() {
     using namespace OverlayTheme;
     g_displayMode = static_cast<int>(aurora_get_display_mode());
@@ -1414,38 +1433,38 @@ void DrawVideoSettings() {
     const float controlWidth = std::max(Px(200), std::min(Px(320), ImGui::GetContentRegionAvail().x - labelWidth));
 
     SectionTitle("Picture");
-    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
-        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-    });
-    RowLabel("Resolution", labelWidth, controlWidth);
-    if (ImGui::BeginCombo("##resolution", resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom")) {
-        for (const auto& resolution : kResolutions) {
-            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
-            ImGui::BeginDisabled(IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale));
-            if (ImGui::Selectable(resolution.label, selected)) SetResolutionScale(resolution.scale);
-            ImGui::EndDisabled();
-            if (selected) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
+    // OverlayTheme::Choice: the same combo on PC; on Switch a selector that the D-pad changes in place.
+    std::array<const char*, kResolutions.size()> resolutionLabels{};
+    std::array<bool, kResolutions.size()> resolutionLocked{};
+    int resolutionIndex = -1;
+    for (size_t i = 0; i < kResolutions.size(); ++i) {
+        resolutionLabels[i] = kResolutions[i].label;
+        resolutionLocked[i] = IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[i].scale);
+        if (std::fabs(kResolutions[i].scale - g_resolutionScale) < 0.001f) resolutionIndex = static_cast<int>(i);
     }
     uint32_t pictureWidth = 0;
     uint32_t pictureHeight = 0;
     AuroraGetPictureSize(&pictureWidth, &pictureHeight);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%ux%u", pictureWidth, pictureHeight);
+    char pictureSize[32];
+    std::snprintf(pictureSize, sizeof(pictureSize), "%ux%u", pictureWidth, pictureHeight);
+    if (const int picked = Choice("Resolution##resolution", resolutionIndex, resolutionLabels.data(),
+                                  static_cast<int>(kResolutions.size()), labelWidth, controlWidth, "Custom", pictureSize,
+                                  resolutionLocked.data());
+        picked >= 0) {
+        SetResolutionScale(kResolutions[static_cast<size_t>(picked)].scale);
+    }
 
     const DisplaySettings::Settings display = DisplaySettings::Current();
-    const auto aspectIt = std::find_if(kAspects.begin(), kAspects.end(), [&](const AspectItem& item) {
-        return item.mode == display.aspect;
-    });
-    RowLabel("Picture shape", labelWidth, controlWidth);
-    if (ImGui::BeginCombo("##aspect", aspectIt != kAspects.end() ? aspectIt->label : "Custom")) {
-        for (const auto& aspect : kAspects) {
-            const bool selected = aspect.mode == display.aspect;
-            if (ImGui::Selectable(aspect.label, selected)) SetAspectMode(aspect.mode);
-            if (selected) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
+    std::array<const char*, kAspects.size()> aspectLabels{};
+    int aspectIndex = -1;
+    for (size_t i = 0; i < kAspects.size(); ++i) {
+        aspectLabels[i] = kAspects[i].label;
+        if (kAspects[i].mode == display.aspect) aspectIndex = static_cast<int>(i);
+    }
+    if (const int picked = Choice("Picture shape##aspect", aspectIndex, aspectLabels.data(), static_cast<int>(kAspects.size()),
+                                  labelWidth, controlWidth);
+        picked >= 0) {
+        SetAspectMode(kAspects[static_cast<size_t>(picked)].mode);
     }
     // The game reads 4:3 versus widescreen once, at boot.
     if ((display.aspect != DisplaySettings::kAspect4x3) != DisplaySettings::GameWidescreen()) {
@@ -1529,19 +1548,11 @@ void DrawVideoSettings() {
 #ifdef AURORA_HAS_INK_OUTLINES
     {
         const int level = std::clamp(RuntimeConfigFile::InkOutlines(), 0, 2);
-        RowLabel("Ink outlines", labelWidth, controlWidth);
-        if (ImGui::BeginCombo("##inkoutlines", RuntimeConfigFile::kInkOutlineLevels[level])) {
-            for (int i = 0; i < 3; ++i) {
-                const bool selected = i == level;
-                if (ImGui::Selectable(RuntimeConfigFile::kInkOutlineLevels[i], selected) && !selected) {
-                    aurora_set_ink_outlines(i);
-                    RuntimeConfigFile::SetInkOutlines(i);
-                }
-                if (selected) {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
+        if (const int picked = Choice("Ink outlines##inkoutlines", level, RuntimeConfigFile::kInkOutlineLevels, 3,
+                                      labelWidth, controlWidth);
+            picked >= 0) {
+            aurora_set_ink_outlines(picked);
+            RuntimeConfigFile::SetInkOutlines(picked);
         }
         Hint("Cartoon lines around characters and objects. Bold also draws sharp edges inside them.");
     }
@@ -1564,18 +1575,10 @@ void DrawVideoSettings() {
         "30 fps (original)", "60 fps",
     };
     const bool frameRate60 = RuntimeConfigFile::Fps60();
-    RowLabel("Frame rate", labelWidth, controlWidth);
-    if (ImGui::BeginCombo("##framerate", kFrameRateModes[frameRate60 ? 1 : 0])) {
-        for (int mode = 0; mode < static_cast<int>(kFrameRateModes.size()); ++mode) {
-            const bool selected = (mode == 1) == frameRate60;
-            if (ImGui::Selectable(kFrameRateModes[static_cast<size_t>(mode)], selected) && !selected) {
-                RuntimeConfigFile::SetFps60(mode == 1);
-            }
-            if (selected) {
-                ImGui::SetItemDefaultFocus();
-            }
-        }
-        ImGui::EndCombo();
+    if (const int picked = Choice("Frame rate##framerate", frameRate60 ? 1 : 0, kFrameRateModes.data(),
+                                  static_cast<int>(kFrameRateModes.size()), labelWidth, controlWidth);
+        picked >= 0) {
+        RuntimeConfigFile::SetFps60(picked == 1);
     }
     Hint("Takes effect after a restart: the game reads the frame rate once, at boot.");
 #endif
@@ -1585,20 +1588,13 @@ void DrawVideoSettings() {
     bool frameInterpolationModeChanged = false;
     // At 30 fps the mode is Off (RuntimeConfigFile::FrameInterpolationFps). fps60 takes effect after a restart.
     const bool frameInterpolationLocked = !RuntimeConfigFile::Fps60();
-    RowLabel("Frame interpolation", labelWidth, controlWidth);
     ImGui::BeginDisabled(frameInterpolationLocked);
-    if (ImGui::BeginCombo("##interpolation", kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)])) {
-        for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
-            const bool selected = g_frameInterpolationMode == mode;
-            if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-                g_frameInterpolationMode = mode;
-                frameInterpolationModeChanged = true;
-            }
-            if (selected) {
-                ImGui::SetItemDefaultFocus();
-            }
-        }
-        ImGui::EndCombo();
+    if (const int picked = Choice("Frame interpolation##interpolation", g_frameInterpolationMode,
+                                  kFrameInterpolationModes.data(), static_cast<int>(kFrameInterpolationModes.size()),
+                                  labelWidth, controlWidth);
+        picked >= 0) {
+        g_frameInterpolationMode = picked;
+        frameInterpolationModeChanged = true;
     }
     ImGui::EndDisabled();
     if (frameInterpolationModeChanged) {
@@ -1627,19 +1623,13 @@ void DrawVideoSettings() {
         for (const auto& level : RuntimeConfigFile::kMotionBlurLevels) {
             if (level.percent == percent) current = level.name;
         }
-        RowLabel("Motion blur", labelWidth, controlWidth);
-        if (ImGui::BeginCombo("##motionblur", current.c_str())) {
-            for (const auto& level : RuntimeConfigFile::kMotionBlurLevels) {
-                const bool selected = level.percent == percent;
-                if (ImGui::Selectable(level.name, selected) && !selected) {
-                    aurora_set_motion_blur(RuntimeConfigFile::MotionBlurShutter(level.percent));
-                    RuntimeConfigFile::SetMotionBlur(level.percent);
-                }
-                if (selected) {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
+        const auto [labels, index] = LevelChoice(RuntimeConfigFile::kMotionBlurLevels, percent);
+        if (const int picked = Choice("Motion blur##motionblur", index, labels.data(), static_cast<int>(labels.size()),
+                                      labelWidth, controlWidth, current.c_str());
+            picked >= 0) {
+            const int chosen = RuntimeConfigFile::kMotionBlurLevels[picked].percent;
+            aurora_set_motion_blur(RuntimeConfigFile::MotionBlurShutter(chosen));
+            RuntimeConfigFile::SetMotionBlur(chosen);
         }
     }
     if (Toggle("Show FPS", &g_showFps)) {
@@ -1692,19 +1682,13 @@ void DrawVideoSettings() {
         for (const auto& level : RuntimeConfigFile::kAmbientOcclusionLevels) {
             if (level.percent == percent) current = level.name;
         }
-        RowLabel("Ambient occlusion", labelWidth, controlWidth);
-        if (ImGui::BeginCombo("##ambientocclusion", current.c_str())) {
-            for (const auto& level : RuntimeConfigFile::kAmbientOcclusionLevels) {
-                const bool selected = level.percent == percent;
-                if (ImGui::Selectable(level.name, selected) && !selected) {
-                    aurora_set_ambient_occlusion(static_cast<float>(level.percent) / 100.0f);
-                    RuntimeConfigFile::SetAmbientOcclusion(level.percent);
-                }
-                if (selected) {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
+        const auto [labels, index] = LevelChoice(RuntimeConfigFile::kAmbientOcclusionLevels, percent);
+        if (const int picked = Choice("Ambient occlusion##ambientocclusion", index, labels.data(),
+                                      static_cast<int>(labels.size()), labelWidth, controlWidth, current.c_str());
+            picked >= 0) {
+            const int chosen = RuntimeConfigFile::kAmbientOcclusionLevels[picked].percent;
+            aurora_set_ambient_occlusion(static_cast<float>(chosen) / 100.0f);
+            RuntimeConfigFile::SetAmbientOcclusion(chosen);
         }
         Hint("Soft shade where surfaces meet: in corners, creases and under things. You might see visual glitches.");
     }
@@ -1717,19 +1701,13 @@ void DrawVideoSettings() {
         for (const auto& level : RuntimeConfigFile::kBloomLevels) {
             if (level.percent == percent) current = level.name;
         }
-        RowLabel("Bloom", labelWidth, controlWidth);
-        if (ImGui::BeginCombo("##bloom", current.c_str())) {
-            for (const auto& level : RuntimeConfigFile::kBloomLevels) {
-                const bool selected = level.percent == percent;
-                if (ImGui::Selectable(level.name, selected) && !selected) {
-                    aurora_set_bloom(static_cast<float>(level.percent) / 100.0f);
-                    RuntimeConfigFile::SetBloom(level.percent);
-                }
-                if (selected) {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
+        const auto [labels, index] = LevelChoice(RuntimeConfigFile::kBloomLevels, percent);
+        if (const int picked = Choice("Bloom##bloom", index, labels.data(), static_cast<int>(labels.size()), labelWidth,
+                                      controlWidth, current.c_str());
+            picked >= 0) {
+            const int chosen = RuntimeConfigFile::kBloomLevels[picked].percent;
+            aurora_set_bloom(static_cast<float>(chosen) / 100.0f);
+            RuntimeConfigFile::SetBloom(chosen);
         }
         Hint("A soft glow around lit windows, lamp light, fire and sparkles. You might see visual glitches.");
     }
@@ -1878,7 +1856,7 @@ void DrawExitPrompt() {
     ImGui::PopStyleVar();
     if (!open) return;
     ImGui::PushFont(Heading());
-    ImGui::TextColored(Vec(Colour::Lime), "QUIT THE GAME?");
+    ImGui::TextColored(Accent(), "QUIT THE GAME?");
     ImGui::PopFont();
     Hint("Progress since your last save is lost.");
     ImGui::Dummy(ImVec2(0, Px(4)));
@@ -2062,7 +2040,7 @@ void DrawAboutPage() {
         for (const auto& [key, what] : keys) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextColored(Vec(Colour::Lime), "%s", key);
+            ImGui::TextColored(Accent(), "%s", key);
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(what);
         }
