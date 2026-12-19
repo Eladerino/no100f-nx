@@ -247,6 +247,7 @@ function(fw_switch_runtime_sources list_var)
         "${FW_SWITCH_DIR}/source/debug_server.cpp"
         "${FW_SWITCH_DIR}/source/fw_debug_server.cpp"
         "${FW_SWITCH_DIR}/runtime/updater_horizon.cpp"
+        "${FW_SWITCH_DIR}/runtime/console_status_horizon.cpp"
         "${FW_SWITCH_DIR}/source/self_updater.cpp")
     set_source_files_properties(${_shims}
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
@@ -256,6 +257,7 @@ function(fw_switch_runtime_sources list_var)
         "${FW_SWITCH_DIR}/source/debug_server.cpp"
         "${FW_SWITCH_DIR}/source/fw_debug_server.cpp"
         "${FW_SWITCH_DIR}/runtime/updater_horizon.cpp"
+        "${FW_SWITCH_DIR}/runtime/console_status_horizon.cpp"
         "${FW_SWITCH_DIR}/source/self_updater.cpp"
         PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     # The self-updater core is the same kind of shared file as the debug server core

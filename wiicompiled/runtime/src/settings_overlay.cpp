@@ -20,6 +20,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "input_bindings.h"
 #include "music_attenuation.h"
 #if defined(__SWITCH__)
+#include "console_status.h"
 #include "updater.h"
 #endif
 #include "runtime_config.h"
@@ -2110,11 +2111,361 @@ void DrawPage(Page page) {
     }
 }
 
+#if defined(__SWITCH__)
+// The Switch board: the game's own options console (the gadget console mockup, Dec 15, refined Dec 19). The same
+// pages and the same controller flow as the PC board below: A opens a page, B goes back, L / R change the page, Hold -
+// goes back to the game. Only the drawing differs: the pages are coloured keypad keys along the top, the page sits
+// on a steel plate, and help for the focused row shows on the Scooby-Scope beside it instead of under the row.
+
+// Frame rate and 4:3 versus widescreen are read once at boot (see the Video page), so a change waits for a restart.
+const bool g_bootFps60 = RuntimeConfigFile::Fps60();
+bool g_restartPromptOpen = false;
+
+bool FrameRatePending() { return RuntimeConfigFile::Fps60() != g_bootFps60; }
+bool PictureShapePending() {
+    return (DisplaySettings::Current().aspect != DisplaySettings::kAspect4x3) != DisplaySettings::GameWidescreen();
+}
+bool RestartPending() { return FrameRatePending() || PictureShapePending(); }
+
+// Each page's key on the keypad, in kPages order.
+constexpr std::array<OverlayTheme::Colour, kPages.size()> kPageKeys = {{
+    OverlayTheme::Colour::KeyRed, OverlayTheme::Colour::KeyAmber, OverlayTheme::Colour::KeyGreen,
+    OverlayTheme::Colour::KeyPurple, OverlayTheme::Colour::KeyBlue, OverlayTheme::Colour::KeyTeal,
+}};
+
+// What the Scope shows while no row has help for it: how the game is running, and what waits for a restart or an
+// update. Its lamps: green when nothing waits, amber for a restart, red for an update that is ready.
+std::string ScopeStatus(unsigned& lamps) {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    AuroraGetPictureSize(&width, &height);
+    std::string text = ConsoleStatus::Docked() ? "Docked on a TV." : "Handheld.";
+    text += "\nPicture " + std::to_string(width) + "x" + std::to_string(height) + " at " +
+            (g_bootFps60 ? "60 fps." : "30 fps.");
+    lamps = 0;
+    if (FrameRatePending()) {
+        text += std::string("\n\nFrame rate: ") + (g_bootFps60 ? "30" : "60") + " fps after a restart.";
+        lamps |= 2u;
+    }
+    if (PictureShapePending()) {
+        text += "\n\nPicture shape: the new shape after a restart.";
+        lamps |= 2u;
+    }
+    if (const Updater::State state = Updater::GetState();
+        state == Updater::State::Available || state == Updater::State::ReadyToApply) {
+        text += "\n\nUpdate " + Updater::Latest() + " is ready on the Update page.";
+        lamps |= 1u;
+    }
+    if (lamps == 0) {
+        lamps = 4u;
+        text += "\n\nPick a row to read about it here.";
+    }
+    return text;
+}
+
+void DrawRestartPrompt() {
+    using namespace OverlayTheme;
+    constexpr const char* kTitle = "Restart the game?";
+    static bool refused = false;
+    if (g_restartPromptOpen && !ImGui::IsPopupOpen(kTitle)) {
+        ImGui::OpenPopup(kTitle);
+        refused = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(22), Px(18)));
+    const bool open = ImGui::BeginPopupModal(kTitle, &g_restartPromptOpen,
+                                             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar);
+    ImGui::PopStyleVar();
+    if (!open) return;
+    ImGui::PushFont(Heading());
+    ImGui::TextColored(Accent(), "RESTART THE GAME?");
+    ImGui::PopFont();
+    Hint(refused ? "Couldn't restart from here. Close the game and open it again to apply the change."
+                 : "Applies the new frame rate or picture shape. Progress since your last save is lost.");
+    ImGui::Dummy(ImVec2(0, Px(4)));
+    ImGui::BeginDisabled(refused);
+    // Horizon starts the game again once it has quit; the quit itself is Quit Game's, at the next guest event
+    // boundary, not through the noexcept draw callback.
+    if (Plank("RESTART##confirm", true, ImVec2(Px(140), Px(42)))) {
+        if (ConsoleStatus::RequestRestart()) {
+            aurora::window_owner::request_close();
+        } else {
+            refused = true;
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, Px(10));
+    if (Plank("CANCEL##cancel", false, ImVec2(Px(140), Px(42)))) g_restartPromptOpen = false;
+    ImGui::SetItemDefaultFocus();
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (ImGui::IsKeyPressed(ImGuiKey_NavGamepadCancel, false)) g_restartPromptOpen = false;
+    if (!g_restartPromptOpen) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void DrawConsoleBoard() {
+    using namespace OverlayTheme;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float fade = std::clamp(std::chrono::duration<float>(Clock::now() - g_panelOpenedAt).count() / 0.14f, 0.0f, 1.0f);
+
+    // Dim the game, darker towards the edges (as the PC board does).
+    ImDrawList* background = ImGui::GetBackgroundDrawList();
+    const ImVec2 v0 = viewport->Pos;
+    const ImVec2 v1(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
+    background->AddRectFilled(v0, v1, Col(Colour::Ink, 0.45f * fade));
+    const float band = viewport->Size.y * 0.25f;
+    background->AddRectFilledMultiColor(v0, ImVec2(v1.x, v0.y + band), Col(Colour::Ink, 0.45f * fade),
+                                        Col(Colour::Ink, 0.45f * fade), Col(Colour::Ink, 0.0f), Col(Colour::Ink, 0.0f));
+    background->AddRectFilledMultiColor(ImVec2(v0.x, v1.y - band), v1, Col(Colour::Ink, 0.0f), Col(Colour::Ink, 0.0f),
+                                        Col(Colour::Ink, 0.45f * fade), Col(Colour::Ink, 0.45f * fade));
+
+    // Wider than the PC board: the Scope takes a column of its own.
+    const float margin = Px(16);
+    const ImVec2 size(std::min(viewport->Size.x - margin * 2, std::clamp(viewport->Size.x * 0.9f, Px(860), Px(1240))),
+                      std::min(viewport->Size.y - margin * 2, std::clamp(viewport->Size.y * 0.9f, Px(520), Px(900))));
+    const ImVec2 center(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.5f);
+    ImGui::SetNextWindowPos(ImVec2(center.x, center.y + (1.0f - fade) * Px(16)), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    if (g_panelFocusPending) {
+        ImGui::SetNextWindowFocus();
+        ImGui::SetNavCursorVisible(g_panelOpenedByPad);
+        g_panelFocusPending = false;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fade);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(30), Px(22)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                                        ImGuiWindowFlags_NoScrollWithMouse;
+    const bool open = ImGui::Begin("FrightWorks settings", nullptr, kFlags);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool onTabs = ImGui::IsWindowFocused();
+        // Opened by key or touch the cursor is hidden and A does nothing: this press brings it up.
+        if (ImGui::IsKeyPressed(ImGuiKey_NavGamepadActivate, false)) ImGui::SetNavCursorVisible(true);
+        // ImGui's left stick only scrolls, and there's nothing to scroll on this level.
+        if (onTabs && !ImGui::IsAnyItemActive()) {
+            constexpr ImGuiInputFlags kRepeat = ImGuiInputFlags_Repeat | ImGuiInputFlags_RepeatRateNavMove;
+            constexpr std::array<std::pair<ImGuiKey, ImGuiDir>, 4> kStick = {{
+                {ImGuiKey_GamepadLStickUp, ImGuiDir_Up}, {ImGuiKey_GamepadLStickDown, ImGuiDir_Down},
+                {ImGuiKey_GamepadLStickLeft, ImGuiDir_Left}, {ImGuiKey_GamepadLStickRight, ImGuiDir_Right},
+            }};
+            for (const auto& [key, dir] : kStick) {
+                if (ImGui::IsKeyPressed(key, kRepeat)) {
+                    ImGui::NavMoveRequestSubmit(dir, dir, ImGuiNavMoveFlags_None, ImGuiScrollFlags_None);
+                    break;
+                }
+            }
+        }
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        const ImVec2 p0 = ImGui::GetWindowPos();
+        const ImVec2 p1(p0.x + ImGui::GetWindowWidth(), p0.y + ImGui::GetWindowHeight());
+        Board(list, p0, p1, Px(18));
+
+        // Header: OPTIONS on the left, with FrightWorks' name engraved under it; the keypad on the right.
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float right = p0.x + ImGui::GetWindowContentRegionMax().x;
+        ImFont* title = Title();
+        OutlinedText(list, title, ImVec2(origin.x + Px(4), origin.y), Col(Colour::TitleBlue), Col(Colour::TitleNavy), Px(4),
+                     "OPTIONS");
+        ImFont* small = Small();
+        const ImVec2 plate(origin.x + Px(8), origin.y + title->FontSize + Px(4));
+        list->AddText(small, small->FontSize, ImVec2(plate.x, plate.y + Px(1)), IM_COL32(255, 255, 255, 45), "FRIGHTWORKS PORT");
+        list->AddText(small, small->FontSize, plate, IM_COL32(0x26, 0x2A, 0x32, 255), "FRIGHTWORKS PORT");
+        const float headerHeight = title->FontSize + small->FontSize + Px(10);
+
+        const float keyHeight = Px(38);
+        ImFont* keycap = Heading();
+        std::array<float, kPages.size()> keyWidths{};
+        float keysWidth = 0.0f;
+        float keyPad = Px(26);
+        float keyGap = Px(8);
+        const float titleWidth = title->CalcTextSizeA(title->FontSize, FLT_MAX, 0.0f, "OPTIONS").x + Px(40);
+        for (int pass = 0; pass < 2; ++pass) {
+            keysWidth = 0.0f;
+            for (size_t i = 0; i < kPages.size(); ++i) {
+                std::string label = kPages[i].label;
+                std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return std::toupper(c); });
+                keyWidths[i] = keycap->CalcTextSizeA(keycap->FontSize * 17.0f / 22.0f, FLT_MAX, 0.0f, label.c_str()).x + keyPad;
+                keysWidth += keyWidths[i] + (i > 0 ? keyGap : 0.0f);
+            }
+            if (keysWidth + Px(72) <= right - origin.x - titleWidth) break;
+            keyPad = Px(14);  // a narrow board: tighter keys
+            keyGap = Px(4);
+        }
+        const float keysY = origin.y + (headerHeight - keyHeight) * 0.5f - Px(4);
+        float keyX = right - keysWidth - Px(36);
+        PadGlyph(list, ImVec2(keyX - Px(20), keysY + keyHeight * 0.5f + Px(2)), Px(12), "L", Col(Colour::SteelDeep));
+        PadGlyph(list, ImVec2(right - Px(14), keysY + keyHeight * 0.5f + Px(2)), Px(12), "R", Col(Colour::SteelDeep));
+
+        // Not while editing a slider or a list: there the D-pad and the shoulders are theirs.
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+            !ImGui::IsAnyItemActive()) {
+            const int count = static_cast<int>(kPages.size());
+            int index = static_cast<int>(g_page);
+            const bool previous = ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false);
+            const bool next = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false);
+            if (previous) g_page = kPages[(index + count - 1) % count].page;
+            if (next) g_page = kPages[(index + 1) % count].page;
+            if (previous || next) {
+                (onTabs ? g_tabFocusPending : g_pageFocusPending) = true;
+                ImGui::SetNavCursorVisible(true);
+            }
+        }
+        // Focus on the page panel itself = B coming out of the page: it goes to the page's key.
+        const bool leftPage = g.NavId == ImGui::GetID("##page");
+        if (leftPage) g_tabFocusPending = true;
+        if (onTabs && !leftPage && ImGui::IsKeyPressed(ImGuiKey_NavGamepadCancel, false)) SetTopBarVisible(false);
+
+        for (size_t i = 0; i < kPages.size(); ++i) {
+            const PageItem& item = kPages[i];
+            std::string label = item.label;
+            std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return std::toupper(c); });
+            ImGui::SetCursorScreenPos(ImVec2(keyX, keysY));
+            if (KeypadKey((label + "##key").c_str(), g_page == item.page, kPageKeys[i], ImVec2(keyWidths[i], keyHeight))) {
+                g_page = item.page;
+                if (g.NavActivatePressedId == ImGui::GetItemID()) g_pageFocusPending = true;
+            }
+            // Moving between keys shows each page; only A gets to its settings.
+            if (g.NavJustMovedToId == ImGui::GetItemID() && !g.NavJustMovedToIsTabbing) g_page = item.page;
+            if (g_page == item.page) {
+                ImGui::SetItemDefaultFocus();
+                if (g_tabFocusPending) {
+                    ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                    ImGui::SetNavCursorVisible(true);
+                    g_tabFocusPending = false;
+                }
+            }
+            keyX += keyWidths[i] + keyGap;
+        }
+
+        // Body: the page on its plate on the left, the Scope and the board's buttons on the right.
+        const float footer = Px(34);
+        const float bodyTop = origin.y + headerHeight + Px(12);
+        const float bodyHeight = p1.y - Px(22) - footer - bodyTop;
+        const float scopeWidth = std::clamp(size.x * 0.3f, Px(250), Px(380));
+        const float gap = Px(20);
+        const float plateWidth = right - origin.x - scopeWidth - gap;
+        list->AddRectFilled(ImVec2(origin.x - Px(3), bodyTop - Px(3)), ImVec2(origin.x + plateWidth + Px(3), bodyTop + bodyHeight + Px(3)),
+                            Col(Colour::PlateEdge), Px(15));
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, bodyTop));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Vec(Colour::Plate));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(12));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(14), Px(10)));
+        if (ImGui::BeginChild("##page", ImVec2(plateWidth, bodyHeight), ImGuiChildFlags_AlwaysUseWindowPadding)) {
+            static Page drawnPage = g_page;
+            if (drawnPage != g_page) {
+                drawnPage = g_page;
+                g_pageKeepsFocus = false;
+                if (g.NavCursorVisible) ImGui::SetScrollY(0.0f);  // a controller starts at the top, a finger keeps its place
+            }
+            if (g_pageFocusPending) {
+                ImGui::FocusWindow(ImGui::GetCurrentWindow());
+                ImGui::NavInitWindow(ImGui::GetCurrentWindow(), !g_pageKeepsFocus);
+                g_pageKeepsFocus = true;
+                g_pageFocusPending = false;
+            }
+            ImGui::PushID(static_cast<int>(g_page));
+            DrawPage(g_page);
+            ImGui::PopID();
+        }
+        g.NextItemData.ItemFlags |= ImGuiItemFlags_NoNav;  // the panel itself is no stop for the D-pad: only A goes in
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+
+        // The board's buttons under the Scope: Restart to apply (while a change waits for it), Resume, Quit Game.
+        const float column = origin.x + plateWidth + gap;
+        const ImVec2 buttonSize(scopeWidth, Px(40));
+        const float buttonGap = Px(12);
+        const bool restart = RestartPending();
+        const float buttonsHeight = (restart ? 3.0f : 2.0f) * (buttonSize.y + buttonGap);
+        const float scopeBottom = bodyTop + bodyHeight - buttonsHeight;
+        const char* heading = nullptr;
+        const char* text = nullptr;
+        unsigned lamps = 0;
+        const std::string status = ScopeStatus(lamps);  // the lamps stay true while a row's help shows
+        if (!TakeScopeHelp(&heading, &text)) {
+            heading = "STATUS";
+            text = status.c_str();
+        }
+        ScopeMonitor(list, ImVec2(column, bodyTop), ImVec2(column + scopeWidth, scopeBottom), heading, text, lamps);
+        float buttonY = scopeBottom + buttonGap + Px(4);
+        if (restart) {
+            ImGui::SetCursorScreenPos(ImVec2(column, buttonY));
+            if (ActionPlank("RESTART TO APPLY##restart", Colour::KeyAmber, buttonSize)) g_restartPromptOpen = true;
+            buttonY += buttonSize.y + buttonGap;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(column, buttonY));
+        if (ActionPlank("RESUME##resume", Colour::LedGreen, buttonSize)) SetTopBarVisible(false);
+        buttonY += buttonSize.y + buttonGap;
+        ImGui::SetCursorScreenPos(ImVec2(column, buttonY));
+        if (ActionPlank("QUIT GAME##quit", Colour::LedRed, buttonSize)) g_exitPromptOpen = true;
+
+        // Footer: the buttons as round pad buttons with what they do here, the version on the right.
+        const float footerY = p1.y - Px(22) - footer * 0.5f + Px(2);
+        ImFont* keyFont = Heading();
+        const float keySize = keyFont->FontSize * 15.0f / 22.0f;
+        float x = origin.x + Px(14);
+        const auto what = [&](const char* text) {
+            list->AddText(keyFont, keySize, ImVec2(x, footerY - keySize * 0.5f), Col(Colour::PanelTextBright), text);
+            x += keyFont->CalcTextSizeA(keySize, FLT_MAX, 0.0f, text).x + Px(26);
+        };
+        const auto glyph = [&](const char* letter, ImU32 fill) {
+            PadGlyph(list, ImVec2(x, footerY), Px(12), letter, fill);
+            x += Px(28);
+        };
+        glyph("A", Col(Colour::LedGreen));
+        x -= Px(8);
+        what(onTabs ? "OPEN" : "CHOOSE");
+        glyph("B", Col(Colour::LedRed));
+        x -= Px(8);
+        what(onTabs ? "CLOSE" : "BACK");
+        if (!onTabs) {
+            // The D-pad, arrows on its left and right arms: they change the focused row.
+            const ImVec2 c(x, footerY);
+            const float arm = Px(5), reach = Px(12);
+            const ImU32 pad = IM_COL32(0x1E, 0x20, 0x26, 255);
+            list->AddRectFilled(ImVec2(c.x - arm, c.y - reach), ImVec2(c.x + arm, c.y + reach), pad, Px(2));
+            list->AddRectFilled(ImVec2(c.x - reach, c.y - arm), ImVec2(c.x + reach, c.y + arm), pad, Px(2));
+            const ImU32 lit = Col(Colour::Amber);
+            list->AddTriangleFilled(ImVec2(c.x - reach + Px(2), c.y), ImVec2(c.x - Px(6), c.y - Px(3.5f)), ImVec2(c.x - Px(6), c.y + Px(3.5f)), lit);
+            list->AddTriangleFilled(ImVec2(c.x + reach - Px(2), c.y), ImVec2(c.x + Px(6), c.y - Px(3.5f)), ImVec2(c.x + Px(6), c.y + Px(3.5f)), lit);
+            x += Px(22);
+            what("CHANGE");
+        }
+        glyph("L", Col(Colour::SteelDeep));
+        glyph("R", Col(Colour::SteelDeep));
+        x -= Px(8);
+        what("PAGE");
+        glyph("-", Col(Colour::SteelDeep));
+        x -= Px(8);
+        what("HOLD: RESUME");
+        // The Switch release version (FW_BAKED_VERSION), not the FrightWorks PC version BuildInfo reports.
+        const std::string build = Updater::Current();
+        const ImVec2 buildSize = small->CalcTextSizeA(small->FontSize, FLT_MAX, 0.0f, build.c_str());
+        if (x < right - buildSize.x - Px(20)) {
+            list->AddText(small, small->FontSize, ImVec2(right - buildSize.x - Px(6), footerY - buildSize.y * 0.5f + Px(1)),
+                          IM_COL32(255, 255, 255, 45), build.c_str());
+            list->AddText(small, small->FontSize, ImVec2(right - buildSize.x - Px(6), footerY - buildSize.y * 0.5f),
+                          IM_COL32(0x22, 0x26, 0x2E, 255), build.c_str());
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+#endif
+
 void DrawTopBar() {
     using namespace OverlayTheme;
     if (!g_topBarVisible) {
         return;
     }
+#if defined(__SWITCH__)
+    DrawConsoleBoard();
+    return;
+#endif
 #if defined(_WIN32)
     if (g_hdrCalibrationOpen) {
         DrawHdrCalibration();
@@ -3032,6 +3383,9 @@ void Draw() noexcept {
     DrawTopBar();
     no100f_devmenu::Draw();
     DrawExitPrompt();
+#if defined(__SWITCH__)
+    DrawRestartPrompt();
+#endif
     controller_mapping_wizard::Draw();
     ApplyInputBlockState();
     aurora_set_hdr_calibration(&g_hdrCalibrationFrame);
