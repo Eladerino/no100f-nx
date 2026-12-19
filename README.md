@@ -77,14 +77,22 @@ To go back to an older build, put its `.nro` back the same way.
 | B | Choose in the menu (the on-screen prompt reads "B CHOOSE") |
 | Left stick up/down | Moves the menu selection |
 | D-pad down in the menu | Does not move the selection |
-| Hold MINUS (about 2 s) | Opens the F10 bar |
+| Hold MINUS (about 2 s) | Opens the options console (the F10 bar) |
 
 The main menu offers NEW GAME, LOAD GAME, OPTIONS, THEATRICAL TRAILER, and CREDITS.
 
 ## Settings
 
-Settings live in `Config.toml` in `sdmc:/switch/no100f-nx/UserData/`, and the F10 bar exposes the video page.
-The Video page has a Frame rate row (30 or 60 fps, takes effect after a restart), and the setting now persists across restarts.
+Hold MINUS for about 2 seconds to open the options console.
+The coloured keys along its top are the pages: Video, Audio, Controls, Cheats, Update and About.
+L and R change the page, A opens it, and B goes back.
+On a page, left and right on the D-pad change the row the cursor is on, and the Scooby-Scope beside it says what that row does.
+In handheld you can also tap rows and drag the volume faders.
+
+The frame rate (30 or 60 fps) and a switch between 4:3 and widescreen take effect after a restart.
+When one of them has changed, the console shows a Restart to apply button.
+
+Settings live in `Config.toml` in `sdmc:/switch/no100f-nx/UserData/` and persist across restarts.
 The shipped render scale is 1.5x (720p), which is what the performance numbers above were measured at.
 
 ## Known issues
