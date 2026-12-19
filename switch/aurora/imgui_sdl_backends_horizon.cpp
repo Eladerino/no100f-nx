@@ -8,6 +8,7 @@
 //
 // ProcessEvent below is real, though: the only key events in the shim's SDL queue are the ones the
 // gamepad shim synthesises (the F10 menu tap), and those are mapped into ImGui key events.
+// The touchscreen is polled in NewFrame too (FeedTouch), as ImGui's mouse.
 // Gamepad input takes the other path: NewFrame below polls the shim's one gamepad and feeds
 // ImGui's gamepad keys directly, because the settings menu navigates on those (its page keys
 // read ImGuiKey_GamepadL1/R1) and no SDL event ever carries them.
@@ -21,6 +22,8 @@
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_touch.h>
 
 bool ImGui_ImplSDL3_InitForSDLRenderer(SDL_Window*, SDL_Renderer*) { return true; }
 void ImGui_ImplSDL3_Shutdown() {}
@@ -76,6 +79,38 @@ bool ImGui_ImplSDL3_ProcessEvent(const SDL_Event* event) {
     }
 }
 
+// The touchscreen as ImGui's mouse, for handheld play: the first finger is the pointer and touching is the left
+// button, so a tap on a row of the settings board is a click there. ImGui is told the input is a touchscreen, so a
+// lifted finger leaves no hover behind. The shim reports fingers over the 1280x720 panel as 0..1, scaled here to the
+// display ImGui draws to. Docked there are no fingers, so nothing changes.
+static void FeedTouch(ImGuiIO& io) {
+    static SDL_TouchID screen = 0;
+    if (screen == 0) {
+        int devices = 0;
+        if (SDL_TouchID* ids = SDL_GetTouchDevices(&devices)) {
+            if (devices > 0)
+                screen = ids[0];
+            SDL_free(ids);
+        }
+        if (screen == 0)
+            return;
+    }
+    static bool down = false;
+    int count = 0;
+    SDL_Finger** fingers = SDL_GetTouchFingers(screen, &count);
+    const bool touching = fingers != nullptr && count > 0;
+    if (touching) {
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        io.AddMousePosEvent(fingers[0]->x * io.DisplaySize.x, fingers[0]->y * io.DisplaySize.y);
+    }
+    if (touching != down) {
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, touching);
+        down = touching;
+    }
+    SDL_free(fingers);
+}
+
 void ImGui_ImplSDL3_NewFrame() {
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
@@ -83,6 +118,7 @@ void ImGui_ImplSDL3_NewFrame() {
     last = now;
     ImGuiIO& io = ImGui::GetIO();
     io.DeltaTime = delta > 0.0f ? delta : 1.0f / 60.0f;
+    FeedTouch(io);
 
     // Feed the pad as ImGui gamepad keys, the way imgui_impl_sdl3.cpp's
     // UpdateGamepads does: the shim's getters read the pump's latest sample,
